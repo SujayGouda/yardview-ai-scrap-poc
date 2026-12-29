@@ -1,0 +1,287 @@
+[
+  {
+    "classes": [
+      "metal pipe",
+      "tire",
+      "metal sheet",
+      "wire",
+      "cable",
+      "washing machine",
+      "metal drum",
+      "metal frame",
+      "wheel",
+      "motor",
+      "battery",
+      "metal tank"
+    ],
+    "counts": {
+      "battery": 1,
+      "metal drum": 1,
+      "metal drum metal tank": 1,
+      "metal metal frame": 1,
+      "metal pipe": 1,
+      "metal tank": 1,
+      "motor": 1,
+      "tire wheel": 2,
+      "wire cable": 1
+    },
+    "detections": [
+      {
+        "box": [
+          189.86,
+          105.53,
+          281.09,
+          203.02
+        ],
+        "label": "motor",
+        "score": 0.5489
+      },
+      {
+        "box": [
+          349.05,
+          164.44,
+          468.01,
+          257.58
+        ],
+        "label": "metal pipe",
+        "score": 0.5029
+      },
+      {
+        "box": [
+          279.81,
+          112.35,
+          358.97,
+          200.53
+        ],
+        "label": "metal tank",
+        "score": 0.4467
+      },
+      {
+        "box": [
+          418.51,
+          75.51,
+          492.12,
+          144.29
+        ],
+        "label": "tire wheel",
+        "score": 0.4367
+      },
+      {
+        "box": [
+          4.73,
+          38.69,
+          581.77,
+          283.52
+        ],
+        "label": "metal drum",
+        "score": 0.4114
+      },
+      {
+        "box": [
+          488.33,
+          150.72,
+          537.26,
+          198.62
+        ],
+        "label": "tire wheel",
+        "score": 0.404
+      },
+      {
+        "box": [
+          471.13,
+          201.22,
+          536.23,
+          257.53
+        ],
+        "label": "battery",
+        "score": 0.3753
+      },
+      {
+        "box": [
+          372.02,
+          126.68,
+          487.45,
+          212.19
+        ],
+        "label": "wire cable",
+        "score": 0.3455
+      },
+      {
+        "box": [
+          148.33,
+          55.41,
+          571.79,
+          265.25
+        ],
+        "label": "metal metal frame",
+        "score": 0.2941
+      },
+      {
+        "box": [
+          7.02,
+          61.56,
+          148.44,
+          272.86
+        ],
+        "label": "metal drum metal tank",
+        "score": 0.2834
+      }
+    ],
+    "device": "cpu",
+    "image_height": 324,
+    "image_width": 585,
+    "inference_seconds": 81.651,
+    "load_seconds": 18.278,
+    "mode": "real_model",
+    "model": "IDEA-Research/grounding-dino-tiny",
+    "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+    "text_threshold": 0.25,
+    "threshold": 0.25,
+    "sample": "static/assets/top/load-01.jpg",
+    "input_short_edge": 800,
+    "verification_scope": "Synthetic RGB image inference with pretrained model; no ground-truth evaluation."
+  },
+  {
+    "classes": [
+      "metal pipe",
+      "tire",
+      "metal sheet",
+      "wire",
+      "cable",
+      "washing machine",
+      "metal drum",
+      "metal frame",
+      "wheel",
+      "motor",
+      "battery",
+      "metal tank"
+    ],
+    "counts": {
+      "drum metal tank": 1,
+      "metal": 1,
+      "metal drum metal frame": 1,
+      "metal metal frame": 1,
+      "metal pipe": 1,
+      "metal sheet": 1,
+      "metal tank": 1,
+      "motor": 1,
+      "pipe": 1,
+      "tire": 1
+    },
+    "detections": [
+      {
+        "box": [
+          263.48,
+          20.1,
+          334.04,
+          73.76
+        ],
+        "label": "motor",
+        "score": 0.4898
+      },
+      {
+        "box": [
+          516.33,
+          0.95,
+          584.29,
+          163.62
+        ],
+        "label": "metal tank",
+        "score": 0.4868
+      },
+      {
+        "box": [
+          561.35,
+          113.88,
+          584.19,
+          197.06
+        ],
+        "label": "metal drum metal frame",
+        "score": 0.3222
+      },
+      {
+        "box": [
+          337.4,
+          83.91,
+          403.76,
+          136.46
+        ],
+        "label": "tire",
+        "score": 0.3188
+      },
+      {
+        "box": [
+          1.17,
+          60.07,
+          202.53,
+          322.48
+        ],
+        "label": "metal sheet",
+        "score": 0.299
+      },
+      {
+        "box": [
+          225.62,
+          92.09,
+          277.98,
+          144.57
+        ],
+        "label": "metal pipe",
+        "score": 0.292
+      },
+      {
+        "box": [
+          493.12,
+          23.16,
+          526.21,
+          98.7
+        ],
+        "label": "metal metal frame",
+        "score": 0.2847
+      },
+      {
+        "box": [
+          190.04,
+          20.82,
+          438.48,
+          318.98
+        ],
+        "label": "drum metal tank",
+        "score": 0.2745
+      },
+      {
+        "box": [
+          569.84,
+          114.42,
+          584.23,
+          196.54
+        ],
+        "label": "metal",
+        "score": 0.2679
+      },
+      {
+        "box": [
+          225.41,
+          74.57,
+          303.5,
+          145.46
+        ],
+        "label": "pipe",
+        "score": 0.2541
+      }
+    ],
+    "device": "cpu",
+    "image_height": 324,
+    "image_width": 585,
+    "inference_seconds": 108.18,
+    "load_seconds": 0.0,
+    "mode": "real_model",
+    "model": "IDEA-Research/grounding-dino-tiny",
+    "revision": "a2bb814dd30d776dcf7e30523b00659f4f141c71",
+    "text_threshold": 0.25,
+    "threshold": 0.25,
+    "sample": "static/assets/rear/load-01.jpg",
+    "input_short_edge": 800,
+    "verification_scope": "Synthetic RGB image inference with pretrained model; no ground-truth evaluation."
+  }
+]

@@ -1,0 +1,13 @@
+.git
+.venv
+.env*
+__pycache__
+*.pyc
+models
+private
+uploads
+validation
+tests
+test-results
+*.zip
+*.bundle

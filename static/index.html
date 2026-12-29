@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YardView | AI Scrap Inspection</title><link rel="stylesheet" href="/static/styles.css"></head>
+<body>
+<header><div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" stroke="currentColor" fill="none" stroke-width="2.2" aria-hidden="true"><path d="M2 11V3h8m12 0h8v8M2 21v8h8m12 0h8v-8M6 16h20M9 12l7-4 7 4M9 20l7 4 7-4"/></svg>YardView</div><div class="badge">MODEL-DRIVEN POC</div></header>
+<div class="wrap"><aside><div class="head">Sample loads <span>12 trucks</span></div><div class="samples" id="list"></div></aside>
+<main>
+<div class="title"><div><h1>Mixed scrap inspection</h1><div class="muted" id="subtitle">Select a truck sample</div></div><div class="nav"><button id="prev" aria-label="Previous load">‹</button> <button id="next" aria-label="Next load">›</button></div></div>
+<div class="demo-note"><strong>Real detection POC.</strong> Model predictions are generated when inference runs. Included samples are AI-generated paired views, not registered photographs or a validated test dataset. Volume requires calibrated depth.</div>
+<div class="pair input-pair">
+<article><div class="row"><h2>Top camera</h2><small>Overhead RGB</small></div><button class="image" data-preview="top"><img id="top" alt="Overhead truck load"></button><div class="upload"><label for="uploadTop">Upload real top view</label><input id="uploadTop" type="file" accept="image/jpeg,image/png,image/webp"></div></article>
+<article><div class="row"><h2>Rear camera</h2><small>Contextual RGB</small></div><button class="image" data-preview="rear"><img id="rear" alt="Rear view of mixed scrap"></button><div class="upload"><label for="uploadRear">Upload real rear view</label><input id="uploadRear" type="file" accept="image/jpeg,image/png,image/webp"></div></article>
+</div>
+<div class="bar"><label for="mode">Model / method</label><select id="mode"><option value="detect">Scrap object detection (Grounding DINO)</option><option value="volume">Depth-based volume estimation</option></select><div class="tools"><span class="status" id="status" role="status" aria-live="polite">Ready</span><button id="run" class="action">▷ &nbsp; Run inference</button></div></div>
+<article id="detectConfig" class="config"><div class="row"><h2>Detection settings</h2><small>Local pretrained model</small></div><div class="config-body">
+<label for="classes">Scrap categories (comma-separated)</label><textarea id="classes" rows="2">battery, pipe, washing machine, refrigerator, metal frame, pipe elbow, coil, motor, wire mesh, metal channel, sheet metal, wire, seat, bracket, rail, tire, plastic container, drum</textarea>
+<div class="fields"><label>Camera view <select id="view"><option value="both">Both separately</option><option value="top" selected>Top only</option><option value="rear">Rear only</option></select></label><label>Box threshold <input id="threshold" type="number" min=".05" max=".95" step=".01" value=".22"></label><label>Text threshold <input id="textThreshold" type="number" min=".05" max=".95" step=".01" value=".15"></label></div>
+<div class="fields"><label>Detection strategy <select id="strategy"><option value="tiled" selected>Cargo + 4 overlapping tiles (detail)</option><option value="cargo">Cargo region only (faster)</option><option value="baseline">Original phrase-decoding baseline</option></select></label><label>Top cargo ROI (L,T,R,B %) <input id="roiTop" type="text" value="0,0,100,100" aria-describedby="roiHelp"></label><label>Rear cargo ROI (L,T,R,B %) <input id="roiRear" type="text" value="0,0,100,100" aria-describedby="roiHelp"></label></div><label class="check"><input type="checkbox" id="clean" checked> Suppress crop-filling and near-identical overlapping boxes (tiled mode)</label><p id="roiHelp" class="muted">Crop the visible cargo: four percentages from left, top, right and bottom. Example 0,0,100,85 excludes the bottom 15%. Detail mode executes one crop plus four overlapping tiles and merges duplicate boxes; CPU inference may take several minutes. Model scores are phrase-token scores, not calibrated confidence.</p><p class="muted" id="modelStatus">Model loads locally at first inference; no image is sent to a remote inference API.</p></div></article>
+<article id="volumeConfig" class="config" hidden><div class="row"><h2>Depth calibration and inputs</h2><small>Geometric integration</small></div><div class="config-body">
+<label class="check"><input type="checkbox" id="synthetic" checked> Use clearly labeled synthetic depth fixture (computed demonstration)</label>
+<div id="depthFiles" hidden>
+<label for="emptyDepth">Empty-bed depth PNG (16-bit mm)</label><input id="emptyDepth" type="file" accept="image/png">
+<label for="loadedDepth">Loaded-bed depth PNG (16-bit mm)</label><input id="loadedDepth" type="file" accept="image/png">
+<label class="check"><input type="checkbox" id="calibrated"> Both grids are aligned, orthorectified and cropped to the same calibrated bed footprint.</label>
+</div>
+<div class="fields"><label>Bed length (m) <input id="length" type="number" min=".1" max="30" step=".1" value="6.0"></label><label>Bed width (m) <input id="width" type="number" min=".1" max="5" step=".1" value="2.4"></label><label>Bulk density (kg/m³) <input id="density" type="number" min="1" step="1" value="450"></label><label>Min height (mm) <input id="height" type="number" min="0" max="1000" value="25"></label></div>
+<p class="muted">No RGB-only metric volume claim: actual volume needs the calibrated depth inputs. Mass is derived from an entered bulk density, not measured weight.</p>
+</div></article>
+<article id="panel"><div class="row"><h2 id="heading">Inference output</h2><small id="tag">Awaiting run</small></div><div id="empty" class="empty">Choose a method and run inference.</div><div class="results" id="results" hidden></div></article>
+<footer>Research POC · Model scores are not calibrated confidence or measured accuracy. Visual views are independent; detections must not be summed as unique objects across cameras. For production, validate on labeled field images and against calibrated depth and weighbridge data.</footer>
+</main></div>
+<dialog id="viewer"><div class="row"><strong id="caption">Image preview</strong><button id="close" aria-label="Close">×</button></div><img id="large" alt="Expanded inspection image"></dialog>
+<script src="/static/app.js" defer></script></body></html>
