@@ -1,0 +1,2831 @@
+From b927cd63c32234881f752be1fc180bd4ec3596ef Mon Sep 17 00:00:00 2001
+From: YardView Development <yardview-dev@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:22:22 +0530
+Subject: [PATCH] Add free browser-only Grounding DINO demo and Pages workflow
+
+---
+ .github/workflows/pages.yml     |   47 +
+ README.md                       |    3 +
+ browser/.gitignore              |    4 +
+ browser/README.md               |   17 +
+ browser/index.html              |   33 +
+ browser/package-lock.json       | 2199 +++++++++++++++++++++++++++++++
+ browser/package.json            |   18 +
+ browser/scripts/copy-assets.mjs |    4 +
+ browser/src/app.js              |  176 +++
+ browser/src/engine.js           |  120 ++
+ browser/src/volume.js           |   49 +
+ browser/src/worker.js           |   15 +
+ browser/tests/geometry.test.js  |   20 +
+ browser/vite.config.js          |    2 +
+ 14 files changed, 2707 insertions(+)
+ create mode 100644 .github/workflows/pages.yml
+ create mode 100644 browser/.gitignore
+ create mode 100644 browser/README.md
+ create mode 100644 browser/index.html
+ create mode 100644 browser/package-lock.json
+ create mode 100644 browser/package.json
+ create mode 100644 browser/scripts/copy-assets.mjs
+ create mode 100644 browser/src/app.js
+ create mode 100644 browser/src/engine.js
+ create mode 100644 browser/src/volume.js
+ create mode 100644 browser/src/worker.js
+ create mode 100644 browser/tests/geometry.test.js
+ create mode 100644 browser/vite.config.js
+
+diff --git a/.github/workflows/pages.yml b/.github/workflows/pages.yml
+new file mode 100644
+index 0000000..5723c83
+--- /dev/null
++++ b/.github/workflows/pages.yml
+@@ -0,0 +1,47 @@
++name: Deploy browser demo to GitHub Pages
++on:
++  push:
++    branches: [main]
++    paths:
++      - 'browser/**'
++      - 'static/assets/**'
++      - 'static/styles.css'
++      - '.github/workflows/pages.yml'
++  workflow_dispatch:
++permissions:
++  contents: read
++  pages: write
++  id-token: write
++concurrency:
++  group: pages
++  cancel-in-progress: true
++jobs:
++  build:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: actions/checkout@v4
++      - uses: actions/setup-node@v4
++        with:
++          node-version: '22'
++          cache: npm
++          cache-dependency-path: browser/package-lock.json
++      - uses: actions/configure-pages@v5
++      - run: npm ci --ignore-scripts
++        working-directory: browser
++      - run: npm test
++        working-directory: browser
++      - run: npm run build
++        working-directory: browser
++      - uses: actions/upload-pages-artifact@v3
++        with:
++          path: browser/dist
++  deploy:
++    environment:
++      name: github-pages
++      url: ${{ steps.deployment.outputs.page_url }}
++    runs-on: ubuntu-latest
++    needs: build
++    steps:
++      - name: Deploy
++        id: deployment
++        uses: actions/deploy-pages@v4
+diff --git a/README.md b/README.md
+index b9e1734..2452b2c 100644
+--- a/README.md
++++ b/README.md
+@@ -76,3 +76,6 @@ The detail mode aggregates actual model token probabilities for each requested c
+ The evaluation comparison uses two previously inspected, non-paired truck photos and manually outlined groups. Its category-agnostic one-to-one region overlap is an exploratory localization check, **not precision, recall, mAP, or a held-out benchmark**. No manual annotation is used to produce detections.
+ 
+ The optional tile cleanup removes boxes that are likely crop-window artifacts (large boxes touching at least three tile edges), plus near-identical overlapping predictions even across different categories. This is a heuristic, not a learned classifier. Switch it off to see less filtered outputs. Tile mode uses considerably more compute than a single cargo pass; a CUDA GPU is recommended for responsive client demonstrations.
++
++## Free browser deployment (GitHub Pages)
++The optional [browser demo](browser/README.md) runs real Grounding DINO ONNX inference on the visitor’s device, without a hosted Python server. The original Flask/PyTorch application above remains available for local or server deployment. See browser documentation for runtime requirements, model attribution and limitations.
+diff --git a/browser/.gitignore b/browser/.gitignore
+new file mode 100644
+index 0000000..50b5703
+--- /dev/null
++++ b/browser/.gitignore
+@@ -0,0 +1,4 @@
++node_modules/
++dist/
++public/assets/
++public/styles.css
+diff --git a/browser/README.md b/browser/README.md
+new file mode 100644
+index 0000000..3f3575a
+--- /dev/null
++++ b/browser/README.md
+@@ -0,0 +1,17 @@
++# YardView browser deployment
++This optional static app retains the original Flask/PyTorch application at the repository root. It runs real zero-shot object detection using a community ONNX export of Grounding DINO tiny, pinned to revision `73f79abbf42dfda0fb65f99fd27279e08ef4f074` ([model card](https://huggingface.co/CardAnvilModels/grounding-dino-tiny-ONNX)). The model is fetched from Hugging Face, not bundled in GitHub Pages. First-run weights are approximately 364 MB; the ONNX runtime may download additional assets. Use a modern desktop browser with WebGPU and adequate memory; CPU/WASM is a slower fallback. Uploads are processed locally, not sent to a remote inference server.
++
++Select one camera and cargo mode for fastest detection. Detail mode performs five sequential inference passes and may take several minutes. Grounded token scores are not calibrated probabilities, and labels/detection quality require independent field validation. The included RGB sample images are generated, not field photographs. The two views are independent; counts are not deduplicated across cameras.
++
++The browser variant supports operator-selected ROI, phrase-token scoring, overlapping tile refinement, geometric duplicate filtering, and the calibrated 16-bit grayscale PNG depth integration (or a clearly labeled synthetic fixture). No RGB-only metric volume or mass is claimed. The fixed 800×800 ONNX preprocessing and browser runtimes can produce different outputs from the Python path.
++
++## Local development
++```sh
++cd browser
++npm ci --ignore-scripts
++npm test
++npm run build
++npx vite preview
++```
++
++In the repository settings, select GitHub Actions as the Pages source. The Pages workflow builds the static app and deploys only its output; it does not replace the original Python application. Geometry tests check the actual bounding-box projection, category token grouping, duplicate suppression and depth integration.
+diff --git a/browser/index.html b/browser/index.html
+new file mode 100644
+index 0000000..618e558
+--- /dev/null
++++ b/browser/index.html
+@@ -0,0 +1,33 @@
++<!doctype html>
++<html lang="en">
++<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>YardView | AI Scrap Inspection</title><link rel="stylesheet" href="./styles.css"></head>
++<body>
++<header><div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" stroke="currentColor" fill="none" stroke-width="2.2" aria-hidden="true"><path d="M2 11V3h8m12 0h8v8M2 21v8h8m12 0h8v-8M6 16h20M9 12l7-4 7 4M9 20l7 4 7-4"/></svg>YardView</div><div class="badge">MODEL-DRIVEN POC</div></header>
++<div class="wrap"><aside><div class="head">Sample loads <span>12 trucks</span></div><div class="samples" id="list"></div></aside>
++<main>
++<div class="title"><div><h1>Mixed scrap inspection</h1><div class="muted" id="subtitle">Select a truck sample</div></div><div class="nav"><button id="prev" aria-label="Previous load">‹</button> <button id="next" aria-label="Next load">›</button></div></div>
++<div class="demo-note"><strong>Real browser inference POC.</strong> First run downloads approximately 364 MB of model weights; use a desktop browser. Images remain on your device. Model predictions are generated when inference runs. Included samples are AI-generated paired views, not registered photographs or a validated test dataset. Volume requires calibrated depth.</div>
++<div class="pair input-pair">
++<article><div class="row"><h2>Top camera</h2><small>Overhead RGB</small></div><button class="image" data-preview="top"><img id="top" alt="Overhead truck load"></button><div class="upload"><label for="uploadTop">Upload real top view</label><input id="uploadTop" type="file" accept="image/jpeg,image/png,image/webp"></div></article>
++<article><div class="row"><h2>Rear camera</h2><small>Contextual RGB</small></div><button class="image" data-preview="rear"><img id="rear" alt="Rear view of mixed scrap"></button><div class="upload"><label for="uploadRear">Upload real rear view</label><input id="uploadRear" type="file" accept="image/jpeg,image/png,image/webp"></div></article>
++</div>
++<div class="bar"><label for="mode">Model / method</label><select id="mode"><option value="detect">Scrap object detection (Grounding DINO)</option><option value="volume">Depth-based volume estimation</option></select><div class="tools"><span class="status" id="status" role="status" aria-live="polite">Ready</span><button id="run" class="action">▷ &nbsp; Run inference</button></div></div>
++<article id="detectConfig" class="config"><div class="row"><h2>Detection settings</h2><small>Browser ONNX model</small></div><div class="config-body">
++<label for="classes">Scrap categories (comma-separated)</label><textarea id="classes" rows="2">battery, pipe, washing machine, refrigerator, metal frame, pipe elbow, coil, motor, wire mesh, metal channel, sheet metal, wire, seat, bracket, rail, tire, plastic container, drum</textarea>
++<div class="fields"><label>Compute device <select id="device"><option value="webgpu">WebGPU (recommended)</option><option value="wasm">CPU / WASM (slow)</option></select></label><label>Camera view <select id="view"><option value="both">Both separately</option><option value="top" selected>Top only</option><option value="rear">Rear only</option></select></label><label>Box threshold <input id="threshold" type="number" min=".05" max=".95" step=".01" value=".22"></label><label>Text threshold <input id="textThreshold" type="number" min=".05" max=".95" step=".01" value=".15"></label></div>
++<div class="fields"><label>Detection strategy <select id="strategy"><option value="tiled">Cargo + 4 overlapping tiles (detail)</option><option value="cargo" selected>Cargo region only (faster)</option></select></label><label>Top cargo ROI (L,T,R,B %) <input id="roiTop" type="text" value="0,0,100,100" aria-describedby="roiHelp"></label><label>Rear cargo ROI (L,T,R,B %) <input id="roiRear" type="text" value="0,0,100,100" aria-describedby="roiHelp"></label></div><label class="check"><input type="checkbox" id="clean" checked> Suppress crop-filling and near-identical overlapping boxes (tiled mode)</label><p id="roiHelp" class="muted">Crop the visible cargo: four percentages from left, top, right and bottom. Example 0,0,100,85 excludes the bottom 15%. Detail mode executes one crop plus four overlapping tiles and merges duplicate boxes; CPU inference may take several minutes. Model scores are phrase-token scores, not calibrated confidence.</p><p class="muted" id="modelStatus">Model weights download on first use. Browser capability and available memory determine performance.</p></div></article>
++<article id="volumeConfig" class="config" hidden><div class="row"><h2>Depth calibration and inputs</h2><small>Geometric integration</small></div><div class="config-body">
++<label class="check"><input type="checkbox" id="synthetic" checked> Use clearly labeled synthetic depth fixture (computed demonstration)</label>
++<div id="depthFiles" hidden>
++<label for="emptyDepth">Empty-bed depth PNG (16-bit mm)</label><input id="emptyDepth" type="file" accept="image/png">
++<label for="loadedDepth">Loaded-bed depth PNG (16-bit mm)</label><input id="loadedDepth" type="file" accept="image/png">
++<label class="check"><input type="checkbox" id="calibrated"> Both grids are aligned, orthorectified and cropped to the same calibrated bed footprint.</label>
++</div>
++<div class="fields"><label>Bed length (m) <input id="length" type="number" min=".1" max="30" step=".1" value="6.0"></label><label>Bed width (m) <input id="width" type="number" min=".1" max="5" step=".1" value="2.4"></label><label>Bulk density (kg/m³) <input id="density" type="number" min="1" step="1" value="450"></label><label>Min height (mm) <input id="height" type="number" min="0" max="1000" value="25"></label></div>
++<p class="muted">No RGB-only metric volume claim: actual volume needs the calibrated depth inputs. Mass is derived from an entered bulk density, not measured weight.</p>
++</div></article>
++<article id="panel"><div class="row"><h2 id="heading">Inference output</h2><small id="tag">Awaiting run</small></div><div id="empty" class="empty">Choose a method and run inference.</div><div class="results" id="results" hidden></div></article>
++<footer>Research POC · Model scores are not calibrated confidence or measured accuracy. Visual views are independent; detections must not be summed as unique objects across cameras. For production, validate on labeled field images and against calibrated depth and weighbridge data.</footer>
++</main></div>
++<dialog id="viewer"><div class="row"><strong id="caption">Image preview</strong><button id="close" aria-label="Close">×</button></div><img id="large" alt="Expanded inspection image"></dialog>
++<script src="./src/app.js" type="module"></script></body></html>
+diff --git a/browser/package-lock.json b/browser/package-lock.json
+new file mode 100644
+index 0000000..971ee3f
+--- /dev/null
++++ b/browser/package-lock.json
+@@ -0,0 +1,2199 @@
++{
++  "name": "yardview-browser",
++  "version": "1.0.0",
++  "lockfileVersion": 3,
++  "requires": true,
++  "packages": {
++    "": {
++      "name": "yardview-browser",
++      "version": "1.0.0",
++      "dependencies": {
++        "@huggingface/transformers": "4.4.0",
++        "fast-png": "6.4.0"
++      },
++      "devDependencies": {
++        "vite": "6.4.1"
++      }
++    },
++    "node_modules/@emnapi/runtime": {
++      "version": "1.11.3",
++      "resolved": "https://registry.npmjs.org/@emnapi/runtime/-/runtime-1.11.3.tgz",
++      "integrity": "sha512-Xz4Tpyki7XyrpbUK1jR1AhdAdaXyhhY4lZ3neLodmhpuWfy2PAQN5B46sAiU4liOXGLkHypn/qU+jvfWSCYYLA==",
++      "license": "MIT",
++      "optional": true,
++      "dependencies": {
++        "tslib": "^2.4.0"
++      }
++    },
++    "node_modules/@esbuild/aix-ppc64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/aix-ppc64/-/aix-ppc64-0.25.12.tgz",
++      "integrity": "sha512-Hhmwd6CInZ3dwpuGTF8fJG6yoWmsToE+vYgD4nytZVxcu1ulHpUQRAB1UJ8+N1Am3Mz4+xOByoQoSZf4D+CpkA==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "aix"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm/-/android-arm-0.25.12.tgz",
++      "integrity": "sha512-VJ+sKvNA/GE7Ccacc9Cha7bpS8nyzVv0jdVgwNDaR4gDMC/2TTRc33Ip8qrNYUcpkOHUT5OZ0bUcNNVZQ9RLlg==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-arm64/-/android-arm64-0.25.12.tgz",
++      "integrity": "sha512-6AAmLG7zwD1Z159jCKPvAxZd4y/VTO0VkprYy+3N2FtJ8+BQWFXU+OxARIwA46c5tdD9SsKGZ/1ocqBS/gAKHg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/android-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/android-x64/-/android-x64-0.25.12.tgz",
++      "integrity": "sha512-5jbb+2hhDHx5phYR2By8GTWEzn6I9UqR11Kwf22iKbNpYrsmRB18aX/9ivc5cabcUiAT/wM+YIZ6SG9QO6a8kg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-arm64/-/darwin-arm64-0.25.12.tgz",
++      "integrity": "sha512-N3zl+lxHCifgIlcMUP5016ESkeQjLj/959RxxNYIthIg+CQHInujFuXeWbWMgnTo4cp5XVHqFPmpyu9J65C1Yg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/darwin-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/darwin-x64/-/darwin-x64-0.25.12.tgz",
++      "integrity": "sha512-HQ9ka4Kx21qHXwtlTUVbKJOAnmG1ipXhdWTmNXiPzPfWKpXqASVcWdnf2bnL73wgjNrFXAa3yYvBSd9pzfEIpA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-arm64/-/freebsd-arm64-0.25.12.tgz",
++      "integrity": "sha512-gA0Bx759+7Jve03K1S0vkOu5Lg/85dou3EseOGUes8flVOGxbhDDh/iZaoek11Y8mtyKPGF3vP8XhnkDEAmzeg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/freebsd-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/freebsd-x64/-/freebsd-x64-0.25.12.tgz",
++      "integrity": "sha512-TGbO26Yw2xsHzxtbVFGEXBFH0FRAP7gtcPE7P5yP7wGy7cXK2oO7RyOhL5NLiqTlBh47XhmIUXuGciXEqYFfBQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm/-/linux-arm-0.25.12.tgz",
++      "integrity": "sha512-lPDGyC1JPDou8kGcywY0YILzWlhhnRjdof3UlcoqYmS9El818LLfJJc3PXXgZHrHCAKs/Z2SeZtDJr5MrkxtOw==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-arm64/-/linux-arm64-0.25.12.tgz",
++      "integrity": "sha512-8bwX7a8FghIgrupcxb4aUmYDLp8pX06rGh5HqDT7bB+8Rdells6mHvrFHHW2JAOPZUbnjUpKTLg6ECyzvas2AQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ia32": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ia32/-/linux-ia32-0.25.12.tgz",
++      "integrity": "sha512-0y9KrdVnbMM2/vG8KfU0byhUN+EFCny9+8g202gYqSSVMonbsCfLjUO+rCci7pM0WBEtz+oK/PIwHkzxkyharA==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-loong64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-loong64/-/linux-loong64-0.25.12.tgz",
++      "integrity": "sha512-h///Lr5a9rib/v1GGqXVGzjL4TMvVTv+s1DPoxQdz7l/AYv6LDSxdIwzxkrPW438oUXiDtwM10o9PmwS/6Z0Ng==",
++      "cpu": [
++        "loong64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-mips64el": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-mips64el/-/linux-mips64el-0.25.12.tgz",
++      "integrity": "sha512-iyRrM1Pzy9GFMDLsXn1iHUm18nhKnNMWscjmp4+hpafcZjrr2WbT//d20xaGljXDBYHqRcl8HnxbX6uaA/eGVw==",
++      "cpu": [
++        "mips64el"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-ppc64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-ppc64/-/linux-ppc64-0.25.12.tgz",
++      "integrity": "sha512-9meM/lRXxMi5PSUqEXRCtVjEZBGwB7P/D4yT8UG/mwIdze2aV4Vo6U5gD3+RsoHXKkHCfSxZKzmDssVlRj1QQA==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-riscv64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-riscv64/-/linux-riscv64-0.25.12.tgz",
++      "integrity": "sha512-Zr7KR4hgKUpWAwb1f3o5ygT04MzqVrGEGXGLnj15YQDJErYu/BGg+wmFlIDOdJp0PmB0lLvxFIOXZgFRrdjR0w==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-s390x": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-s390x/-/linux-s390x-0.25.12.tgz",
++      "integrity": "sha512-MsKncOcgTNvdtiISc/jZs/Zf8d0cl/t3gYWX8J9ubBnVOwlk65UIEEvgBORTiljloIWnBzLs4qhzPkJcitIzIg==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/linux-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.25.12.tgz",
++      "integrity": "sha512-uqZMTLr/zR/ed4jIGnwSLkaHmPjOjJvnm6TVVitAa08SLS9Z0VM8wIRx7gWbJB5/J54YuIMInDquWyYvQLZkgw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-arm64/-/netbsd-arm64-0.25.12.tgz",
++      "integrity": "sha512-xXwcTq4GhRM7J9A8Gv5boanHhRa/Q9KLVmcyXHCTaM4wKfIpWkdXiMog/KsnxzJ0A1+nD+zoecuzqPmCRyBGjg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/netbsd-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/netbsd-x64/-/netbsd-x64-0.25.12.tgz",
++      "integrity": "sha512-Ld5pTlzPy3YwGec4OuHh1aCVCRvOXdH8DgRjfDy/oumVovmuSzWfnSJg+VtakB9Cm0gxNO9BzWkj6mtO1FMXkQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "netbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-arm64/-/openbsd-arm64-0.25.12.tgz",
++      "integrity": "sha512-fF96T6KsBo/pkQI950FARU9apGNTSlZGsv1jZBAlcLL1MLjLNIWPBkj5NlSz8aAzYKg+eNqknrUJ24QBybeR5A==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openbsd-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/openbsd-x64/-/openbsd-x64-0.25.12.tgz",
++      "integrity": "sha512-MZyXUkZHjQxUvzK7rN8DJ3SRmrVrke8ZyRusHlP+kuwqTcfWLyqMOE3sScPPyeIXN/mDJIfGXvcMqCgYKekoQw==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/openharmony-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/openharmony-arm64/-/openharmony-arm64-0.25.12.tgz",
++      "integrity": "sha512-rm0YWsqUSRrjncSXGA7Zv78Nbnw4XL6/dzr20cyrQf7ZmRcsovpcRBdhD43Nuk3y7XIoW2OxMVvwuRvk9XdASg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openharmony"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/sunos-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/sunos-x64/-/sunos-x64-0.25.12.tgz",
++      "integrity": "sha512-3wGSCDyuTHQUzt0nV7bocDy72r2lI33QL3gkDNGkod22EsYl04sMf0qLb8luNKTOmgF/eDEDP5BFNwoBKH441w==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "sunos"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-arm64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-arm64/-/win32-arm64-0.25.12.tgz",
++      "integrity": "sha512-rMmLrur64A7+DKlnSuwqUdRKyd3UE7oPJZmnljqEptesKM8wx9J8gx5u0+9Pq0fQQW8vqeKebwNXdfOyP+8Bsg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-ia32": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-ia32/-/win32-ia32-0.25.12.tgz",
++      "integrity": "sha512-HkqnmmBoCbCwxUKKNPBixiWDGCpQGVsrQfJoVGYLPT41XWF8lHuE5N6WhVia2n4o5QK5M4tYr21827fNhi4byQ==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@esbuild/win32-x64": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/@esbuild/win32-x64/-/win32-x64-0.25.12.tgz",
++      "integrity": "sha512-alJC0uCZpTFrSL0CCDjcgleBXPnCrEAhTBILpeAp7M/OFgoqtAetfBzX0xM00MUsVVPpVjlPuMbREqnZCXaTnA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@huggingface/jinja": {
++      "version": "0.5.13",
++      "resolved": "https://registry.npmjs.org/@huggingface/jinja/-/jinja-0.5.13.tgz",
++      "integrity": "sha512-jM17MqFily1iyT/1LD3r5w8/CZiyapVB0+7vOw48PfVtzyKsXStmHE4jVTyDAD05Tqv3un1xrS9ILUU1ugQAYQ==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@huggingface/tokenizers": {
++      "version": "0.3.0",
++      "resolved": "https://registry.npmjs.org/@huggingface/tokenizers/-/tokenizers-0.3.0.tgz",
++      "integrity": "sha512-QcDF5ptcpX7hy2UBY2cMfNXnixwlvnIfEb8KQQU+UrrpPJZ9DCCuD5aBYfhrAQB0Q/IL7R3aOOXKoCWEUUJkUA==",
++      "license": "Apache-2.0"
++    },
++    "node_modules/@huggingface/transformers": {
++      "version": "4.4.0",
++      "resolved": "https://registry.npmjs.org/@huggingface/transformers/-/transformers-4.4.0.tgz",
++      "integrity": "sha512-QVUBzFXaUDpzPHCCNmSVSEUX/zWByHlJe4R0ci6uQaio0j8DAhHpzLjTESIfL6s5BMyIajmjTpc4YHPndVXOsw==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@huggingface/jinja": "^0.5.13",
++        "@huggingface/tokenizers": "^0.3.0",
++        "onnxruntime-node": "1.31.1",
++        "onnxruntime-web": "1.31.1",
++        "sharp": "^0.35.6"
++      }
++    },
++    "node_modules/@img/colour": {
++      "version": "1.1.0",
++      "resolved": "https://registry.npmjs.org/@img/colour/-/colour-1.1.0.tgz",
++      "integrity": "sha512-Td76q7j57o/tLVdgS746cYARfSyxk8iEfRxewL9h4OMzYhbW4TAcppl0mT4eyqXddh6L/jwoM75mo7ixa/pCeQ==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=18"
++      }
++    },
++    "node_modules/@img/sharp-darwin-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-arm64/-/sharp-darwin-arm64-0.35.6.tgz",
++      "integrity": "sha512-KYADSb7k/uEBsH4qROTt7d3Kyw/6EhJ7U3cfAnS3lNLahelMWpLkCNkkYQEcC0fvo2B5v4zbRS+iNvcARKS57A==",
++      "cpu": [
++        "arm64"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-darwin-arm64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-darwin-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-darwin-x64/-/sharp-darwin-x64-0.35.6.tgz",
++      "integrity": "sha512-JmPryNzWaIMVgJp0wtGH9Cnzg2y9iZBCh0ZpydpjX81GrrJ6TV5fdZ2iqY/41dzXZNi7zUfNCrOEO/gyxb9WzA==",
++      "cpu": [
++        "x64"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-darwin-x64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-freebsd-wasm32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-freebsd-wasm32/-/sharp-freebsd-wasm32-0.35.6.tgz",
++      "integrity": "sha512-LJKJXPzEEodPm/sxojGM3Hyw+ZRLEyiGWb7kbFSKp45Myu5z6Nz8AtXvPxRPYLqrovf57fVx2vMJjp8QpyK1kw==",
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ],
++      "dependencies": {
++        "@img/sharp-wasm32": "0.35.6"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-darwin-arm64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-arm64/-/sharp-libvips-darwin-arm64-1.3.5.tgz",
++      "integrity": "sha512-MJiGpG6czDeMzK6UdnrrCLYJEouGtLtsqiZZK8MOk0i+GPuKQ+lcpt7Hdi28h5Q0PLGpgTSm1AdWtAxSn6CD+A==",
++      "cpu": [
++        "arm64"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-darwin-x64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-darwin-x64/-/sharp-libvips-darwin-x64-1.3.5.tgz",
++      "integrity": "sha512-jFJxbGYWkY2heVwjNBMGq0C3p/iXO185mnTXXHmMsSU++/gUJRKRaeyEkNXAMq4/G5S+0wgI9cgJi6uPI+N1xw==",
++      "cpu": [
++        "x64"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-arm": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm/-/sharp-libvips-linux-arm-1.3.5.tgz",
++      "integrity": "sha512-rxz62CIW3nu8nVQtjNzLsxU3I590vF3KyD5WIlGAxkFRAF8SRgCxuwJDxMUDFoRXDohHFuBO9l3KNOBY4FfPzQ==",
++      "cpu": [
++        "arm"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-arm64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-arm64/-/sharp-libvips-linux-arm64-1.3.5.tgz",
++      "integrity": "sha512-uobFASVW42cKPBb+Vzk/ISzq9POzJ2BurZFvZqamTctzBxcAHc8mOBg3m+kxywHoDaOFziZeTg6uCcMv3s3vkA==",
++      "cpu": [
++        "arm64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-ppc64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-ppc64/-/sharp-libvips-linux-ppc64-1.3.5.tgz",
++      "integrity": "sha512-GGNQrxW1GlzSrAYU1s0e6Uf8w24xefGnqxdeC5nebMq/3vG5zhn1nejvUOEmCP97K2W8OnE3jkz+mJiYZonR9g==",
++      "cpu": [
++        "ppc64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-riscv64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-riscv64/-/sharp-libvips-linux-riscv64-1.3.5.tgz",
++      "integrity": "sha512-GPkVkpYZ0SUIntq4rVW5rdw9MDYCMHnRk4rk7jUb9kyBHaK4hZIyzaco5c4scbcOrihrx00ju2moYIVwaQb76g==",
++      "cpu": [
++        "riscv64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-s390x": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-s390x/-/sharp-libvips-linux-s390x-1.3.5.tgz",
++      "integrity": "sha512-euEyiYAiYzQsQaMiD2ozdHIhv6z7zpQAQ/+DF4U+rK+WX5O/HOtoUG4gzE9RDG3SnH14fjmb0doIETOmSXIXnQ==",
++      "cpu": [
++        "s390x"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linux-x64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linux-x64/-/sharp-libvips-linux-x64-1.3.5.tgz",
++      "integrity": "sha512-3VGDsRGFGVidz6AIeLWYxNlo6yZizVkEr0O3dgex6rsNHtCm6jgIj6bseSfOamn8Nq/Hcw6JZ9TxTT5ASjy+Sg==",
++      "cpu": [
++        "x64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linuxmusl-arm64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-arm64/-/sharp-libvips-linuxmusl-arm64-1.3.5.tgz",
++      "integrity": "sha512-9HL8D3phclHet2O7tYDc2iCvXWwK53K2Aq8vAhyRP0sGlaaPkNrjPSIHB0Zv70OV/k2XEOfM/R/TOQZf5YqTuA==",
++      "cpu": [
++        "arm64"
++      ],
++      "libc": [
++        "musl"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-libvips-linuxmusl-x64": {
++      "version": "1.3.5",
++      "resolved": "https://registry.npmjs.org/@img/sharp-libvips-linuxmusl-x64/-/sharp-libvips-linuxmusl-x64-1.3.5.tgz",
++      "integrity": "sha512-jqKulDPZucLJvnGhItA8h48eIiV8NbN5pPhYfv2KOYAA7JhuKSLIyrkhXcSoOpeTGpp6M9ALEPWR3WSD1lWTFg==",
++      "cpu": [
++        "x64"
++      ],
++      "libc": [
++        "musl"
++      ],
++      "license": "LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-linux-arm": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm/-/sharp-linux-arm-0.35.6.tgz",
++      "integrity": "sha512-Bt+upJ9wz8U77LRFAX+Js8m4YV77rSJzQaproiujWp+iuGixrb5K7fiB45r4z6Ggr2bNKtwOTAAYz/QwfLtGjw==",
++      "cpu": [
++        "arm"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-arm": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-arm64/-/sharp-linux-arm64-0.35.6.tgz",
++      "integrity": "sha512-XcdFuf3VFqBnbe6GzK2HJVrm4qxZFjvVt7MUO3+kIY2vVVt92/6RgnFlyYPr2jIMMYh2L0u3y6Cu51W+vlDeXg==",
++      "cpu": [
++        "arm64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-arm64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-ppc64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-ppc64/-/sharp-linux-ppc64-0.35.6.tgz",
++      "integrity": "sha512-kjOL3DyNNtMZp/yMMNjak5F0LrAB0tdkI23mq5vLBqKBbT/z4+Xm3BIt588j/1OIuj2/zT37B6HuuL65KLDUJQ==",
++      "cpu": [
++        "ppc64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-ppc64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-riscv64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-riscv64/-/sharp-linux-riscv64-0.35.6.tgz",
++      "integrity": "sha512-Py3xmzx9Kdfon125Y8mhUxty+8HT002EZvXpO/5ChlBUssL7/wTsdioqe90ssgcKUacBIY6XPWDCNy3ga3vO7g==",
++      "cpu": [
++        "riscv64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-riscv64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-s390x": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-s390x/-/sharp-linux-s390x-0.35.6.tgz",
++      "integrity": "sha512-zaUowlVkx7BNhLh4FwTiR3rPK24BzgdS31V2FBdYZPVPqCjevlWj+UyoEvAjUEsaVAIBBWvJ3ykExLgMAIz/rQ==",
++      "cpu": [
++        "s390x"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-s390x": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linux-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linux-x64/-/sharp-linux-x64-0.35.6.tgz",
++      "integrity": "sha512-z3/TzV7HWy04uyYKJwZPoUIbiKeFhDZCfDbnSs8QidcXNT+EIWm5TqveYCRqcpN3prdZsG4rp58ImdPZXmeKQQ==",
++      "cpu": [
++        "x64"
++      ],
++      "libc": [
++        "glibc"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linux-x64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linuxmusl-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-arm64/-/sharp-linuxmusl-arm64-0.35.6.tgz",
++      "integrity": "sha512-1Zm1Fls7MArY5PYUDb9NXjm12oKCmhMoT0gd2u+gIzzXURtEe00Z7iBOYmgHmeSOk2vnQt1mQ73wvnRoWLT5Ag==",
++      "cpu": [
++        "arm64"
++      ],
++      "libc": [
++        "musl"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linuxmusl-arm64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-linuxmusl-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-linuxmusl-x64/-/sharp-linuxmusl-x64-0.35.6.tgz",
++      "integrity": "sha512-PW4giS1EckJ9xRssMaqByoapbipIlHqeisneFxzyMfe6DzWm7l0n7P/6pYXisNKVG0YCLpGi2O7SHlap0qn7Fg==",
++      "cpu": [
++        "x64"
++      ],
++      "libc": [
++        "musl"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "os": [
++        "linux"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-libvips-linuxmusl-x64": "1.3.5"
++      }
++    },
++    "node_modules/@img/sharp-wasm32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-wasm32/-/sharp-wasm32-0.35.6.tgz",
++      "integrity": "sha512-rHnklXQRJbyqcbSXK6mKSep9M9XM70xtiYQfwmlgzlWDgXutzvDXRL8Si2lYleuypW1VENqZoupsiKJEaS0kjg==",
++      "license": "Apache-2.0 AND LGPL-3.0-or-later AND MIT",
++      "optional": true,
++      "dependencies": {
++        "@emnapi/runtime": "^1.11.3"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-webcontainers-wasm32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-webcontainers-wasm32/-/sharp-webcontainers-wasm32-0.35.6.tgz",
++      "integrity": "sha512-N7Bw58M1wpNGLdW7i0PQ79Mrp9btFePJEee68kD1ucxBcMbEwbQHGrzClqDZ1S7eNDK5LuSqs661VwW9LilAlA==",
++      "cpu": [
++        "wasm32"
++      ],
++      "license": "Apache-2.0",
++      "optional": true,
++      "dependencies": {
++        "@img/sharp-wasm32": "0.35.6"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-arm64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-arm64/-/sharp-win32-arm64-0.35.6.tgz",
++      "integrity": "sha512-KpzGhqW+gri4DQI2qWNSWFluXyX6Ads+9I+zAvfTzBJGPV77M8fx7pNSrt/U9LiYpgQwLFxINl0QpKckYD5h3A==",
++      "cpu": [
++        "arm64"
++      ],
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-ia32": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-ia32/-/sharp-win32-ia32-0.35.6.tgz",
++      "integrity": "sha512-c/6yly6sQDY0C4f95WJ798K6pkzVETMrxCoWeaZAS7G/GKdQAgJXZZ410KhTle0xsmVYn1APJgiuSERRIgX4FQ==",
++      "cpu": [
++        "ia32"
++      ],
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": "^20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@img/sharp-win32-x64": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/@img/sharp-win32-x64/-/sharp-win32-x64-0.35.6.tgz",
++      "integrity": "sha512-EUgDbmorr4LYwGXHxhioVad3HkCu3kFVuuDzIQqEKrk6XwOCxXEIgqQchMdZpzfb1rnWLa/jDlC2ZLU5hz6zNQ==",
++      "cpu": [
++        "x64"
++      ],
++      "license": "Apache-2.0 AND LGPL-3.0-or-later",
++      "optional": true,
++      "os": [
++        "win32"
++      ],
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      }
++    },
++    "node_modules/@protobufjs/aspromise": {
++      "version": "1.1.2",
++      "resolved": "https://registry.npmjs.org/@protobufjs/aspromise/-/aspromise-1.1.2.tgz",
++      "integrity": "sha512-j+gKExEuLmKwvz3OgROXtrJ2UG2x8Ch2YZUxahh+s1F2HZ+wAceUNLkvy6zKCPVRkU++ZWQrdxsUeQXmcg4uoQ==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/base64": {
++      "version": "1.1.2",
++      "resolved": "https://registry.npmjs.org/@protobufjs/base64/-/base64-1.1.2.tgz",
++      "integrity": "sha512-AZkcAA5vnN/v4PDqKyMR5lx7hZttPDgClv83E//FMNhR2TMcLUhfRUBHCmSl0oi9zMgDDqRUJkSxO3wm85+XLg==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/codegen": {
++      "version": "2.0.5",
++      "resolved": "https://registry.npmjs.org/@protobufjs/codegen/-/codegen-2.0.5.tgz",
++      "integrity": "sha512-zgXFLzW3Ap33e6d0Wlj4MGIm6Ce8O89n/apUaGNB/jx+hw+ruWEp7EwGUshdLKVRCxZW12fp9r40E1mQrf/34g==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/eventemitter": {
++      "version": "1.1.1",
++      "resolved": "https://registry.npmjs.org/@protobufjs/eventemitter/-/eventemitter-1.1.1.tgz",
++      "integrity": "sha512-vW1GmwMZNnL+gMRaovlh9yZX74kc+TTU3FObkkurpMaRtBfLP3ldjS9KQWlwZgraRE0+dheEEoAxdzcJQ8eXZg==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/fetch": {
++      "version": "1.1.1",
++      "resolved": "https://registry.npmjs.org/@protobufjs/fetch/-/fetch-1.1.1.tgz",
++      "integrity": "sha512-GpptLrs57adMSuHi3VNj0mAF8dwh36LMaYF6XyJ6JMWlVsc+t42tm1HSEDmOs3A8fC9yyeisgLhsTVQokOZ0zw==",
++      "license": "BSD-3-Clause",
++      "dependencies": {
++        "@protobufjs/aspromise": "^1.1.1"
++      }
++    },
++    "node_modules/@protobufjs/float": {
++      "version": "1.0.2",
++      "resolved": "https://registry.npmjs.org/@protobufjs/float/-/float-1.0.2.tgz",
++      "integrity": "sha512-Ddb+kVXlXst9d+R9PfTIxh1EdNkgoRe5tOX6t01f1lYWOvJnSPDBlG241QLzcyPdoNTsblLUdujGSE4RzrTZGQ==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/path": {
++      "version": "1.1.2",
++      "resolved": "https://registry.npmjs.org/@protobufjs/path/-/path-1.1.2.tgz",
++      "integrity": "sha512-6JOcJ5Tm08dOHAbdR3GrvP+yUUfkjG5ePsHYczMFLq3ZmMkAD98cDgcT2iA1lJ9NVwFd4tH/iSSoe44YWkltEA==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/pool": {
++      "version": "1.1.0",
++      "resolved": "https://registry.npmjs.org/@protobufjs/pool/-/pool-1.1.0.tgz",
++      "integrity": "sha512-0kELaGSIDBKvcgS4zkjz1PeddatrjYcmMWOlAuAPwAeccUrPHdUqo/J6LiymHHEiJT5NrF1UVwxY14f+fy4WQw==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@protobufjs/utf8": {
++      "version": "1.1.2",
++      "resolved": "https://registry.npmjs.org/@protobufjs/utf8/-/utf8-1.1.2.tgz",
++      "integrity": "sha512-b1UQwcEZ4yCnMCD8DAL1VlbvBJE9/IX4FTIp7BG1xYpf29SLazLSrqUkj4w7Y5y7cCVP6E5tcqqcI0xemPkHug==",
++      "license": "BSD-3-Clause"
++    },
++    "node_modules/@rollup/rollup-android-arm-eabi": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-android-arm-eabi/-/rollup-android-arm-eabi-4.71.1.tgz",
++      "integrity": "sha512-fjrqCsxCK3mDnavo+hryrEbNpQFq2OzxPdYRPbJMnZ6462VKyv2Y+z8fWh/CZq+ET/vFmluDCRn8qkxt3ZpPUQ==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ]
++    },
++    "node_modules/@rollup/rollup-android-arm64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-android-arm64/-/rollup-android-arm64-4.71.1.tgz",
++      "integrity": "sha512-iKhyIycmVFTY0brmT7Ht/LzO4yUQQdKowWI7CXpjGXX4RmD7NpifO158LbEneDuOKVnjXCxbBahuNV/CG+oAdg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ]
++    },
++    "node_modules/@rollup/rollup-android-x64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-android-x64/-/rollup-android-x64-4.71.1.tgz",
++      "integrity": "sha512-73+KsBIRg5Q7C8G88LV4kyj5ZNKBa7iUim2/GwcsH3rCUIlDQSORU9DfPvjx2NZhVB1fQBoTxrVOUigS3jcjiQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "android"
++      ]
++    },
++    "node_modules/@rollup/rollup-darwin-arm64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-darwin-arm64/-/rollup-darwin-arm64-4.71.1.tgz",
++      "integrity": "sha512-FHyAoBKingANmbD/b0Wjq9MxK4oy3x2j/0ewMthgyG06A44gb7h+BZIVw34hmSvlJdmjxYUWgHfqYSSzw6fqRQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ]
++    },
++    "node_modules/@rollup/rollup-darwin-x64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-darwin-x64/-/rollup-darwin-x64-4.71.1.tgz",
++      "integrity": "sha512-wliuy7lnWh/x108qibnsa/5uRLKSFUhglV9AKMl8yHCzTpINbj95QjfJXSzsWhrTQQj8mA82lBRukQazRxv3mA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ]
++    },
++    "node_modules/@rollup/rollup-freebsd-arm64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-freebsd-arm64/-/rollup-freebsd-arm64-4.71.1.tgz",
++      "integrity": "sha512-/xJZcBAzP+H60LJ4OjZDvsGUoPsDvGgLsabetXTxyiE7uyPSFEM58A0wCQVIWCBL3093xqQ3WQ+m0tVl4PvdrA==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ]
++    },
++    "node_modules/@rollup/rollup-freebsd-x64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-freebsd-x64/-/rollup-freebsd-x64-4.71.1.tgz",
++      "integrity": "sha512-NteDe2ZJQTNr9zGYnHn/RleLshjjlMp0/aaz9T7PTAl3KnDRx42iSXWqRZrDwJds05y9W3XnaqDii8sox/GAVQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "freebsd"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-arm-gnueabihf": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-arm-gnueabihf/-/rollup-linux-arm-gnueabihf-4.71.1.tgz",
++      "integrity": "sha512-b3Ac6ceH7MONNLygO0hFACEfm+t4hfquu3Qo9i+Bq34l0Gg1zffBdcut639wx4UhISLnzr+wAN3BmmsWSJcYXw==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-arm-musleabihf": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-arm-musleabihf/-/rollup-linux-arm-musleabihf-4.71.1.tgz",
++      "integrity": "sha512-ehe7bdOI3lF+t0A1MBfKmfJeB1MsA/+iu7NIGwijFRxfXHD018sfnpTSczhlejfeD5gor40jmgxveBdoaXxL4w==",
++      "cpu": [
++        "arm"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-arm64-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-arm64-gnu/-/rollup-linux-arm64-gnu-4.71.1.tgz",
++      "integrity": "sha512-6Iwen4xKerrzWHUwwyxIERx8YiPce3KXD0buLNrhyx+ErEFBXS7B/c3sMA5q6C2LBy+Qh3G7SgN7wbWgN5QiOQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-arm64-musl": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-arm64-musl/-/rollup-linux-arm64-musl-4.71.1.tgz",
++      "integrity": "sha512-NA+pAfbiFwYlME7qE/BHKWht7/y3wCxpkwSmiJ5OW2+Ofux2hY0smWbSye42Dby8CggXHIDzghUfcI3cvjtSbg==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-loong64-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-loong64-gnu/-/rollup-linux-loong64-gnu-4.71.1.tgz",
++      "integrity": "sha512-uJxkfNn9TprNzxdvn1E/0oaYzpAkeu9EfIGK6wsAiZj13Xc0neV3/pyBfGkXfF/Ay+le7qBjfhSMVk/V15X9Xw==",
++      "cpu": [
++        "loong64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-loong64-musl": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-loong64-musl/-/rollup-linux-loong64-musl-4.71.1.tgz",
++      "integrity": "sha512-Tzs+MKtKCwKcHLw1Sd3iRJxK3Lb2dqjbkhA2BPvTjph/UvRBhUwqOjo3hzLxT7j2gh87f1G72JGP0kD6x4KH6w==",
++      "cpu": [
++        "loong64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-ppc64-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-ppc64-gnu/-/rollup-linux-ppc64-gnu-4.71.1.tgz",
++      "integrity": "sha512-b8RrQWKF917qd6tiViqEiIJcEEKHKEoHhaErAwgCdyifYRmAZLG/FWyYGyTas0h6Q1lrU1OuSXqQLL1AzY544g==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-ppc64-musl": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-ppc64-musl/-/rollup-linux-ppc64-musl-4.71.1.tgz",
++      "integrity": "sha512-VVndaQZhb1ZSOuh/GeHqyRVJJ+ThYkLfY+drKgOuN6cMo1HTBcbLp5o5QiOXcIA87OpcHqqSLJjhOwKXaDSPVw==",
++      "cpu": [
++        "ppc64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-riscv64-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-riscv64-gnu/-/rollup-linux-riscv64-gnu-4.71.1.tgz",
++      "integrity": "sha512-LehnrnI6x2L3afZPZltECU5TBDLR8SDqJ9HcgC2C9dsdDUZsaQUhcMiihSt0c13NLSmhStgA7ENT/jn1nMG8Kw==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-riscv64-musl": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-riscv64-musl/-/rollup-linux-riscv64-musl-4.71.1.tgz",
++      "integrity": "sha512-20fj2AMKQkY20lD4aS12UndiHHAoruJLRPzeGWAOjXWC7OAMNpXkC3Q1bX9vc2KaoHY7z9URHY0lahp5PEGBTg==",
++      "cpu": [
++        "riscv64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-s390x-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-s390x-gnu/-/rollup-linux-s390x-gnu-4.71.1.tgz",
++      "integrity": "sha512-HyuWTKxamkXkIsl3tubGd+lrxr3popiJ3v96hYBCHLPTbwGymjVD4d/TC5I6K61R9nxX74L92heFu0lub0s6uA==",
++      "cpu": [
++        "s390x"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-x64-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-x64-gnu/-/rollup-linux-x64-gnu-4.71.1.tgz",
++      "integrity": "sha512-fY3Xg/5OXMbBVGsVkXfHE5qrVeKOFX02+VXhrU0mYXO2583c4cXYaXYpFLuhNFmuXt2xjff074Vwptb3SrojVg==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "glibc"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-linux-x64-musl": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-linux-x64-musl/-/rollup-linux-x64-musl-4.71.1.tgz",
++      "integrity": "sha512-XnU6zgMUGg/Wz17ByU7nvBv2ZZ+ckf4dbjlNHf6VoQGOq/B3/w27KOCE9tAHNdnmV79YnfNpxQc1f8bq34k3Ow==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "libc": [
++        "musl"
++      ],
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "linux"
++      ]
++    },
++    "node_modules/@rollup/rollup-openbsd-x64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-openbsd-x64/-/rollup-openbsd-x64-4.71.1.tgz",
++      "integrity": "sha512-zXNu7ZFZpjvGblDH2urAm9Ued6wgY7lULgJ6iQQXljIuT96MkR7aouORtKhq873VWoNwzEMfIA3l2aD9fKSJPQ==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openbsd"
++      ]
++    },
++    "node_modules/@rollup/rollup-openharmony-arm64": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-openharmony-arm64/-/rollup-openharmony-arm64-4.71.1.tgz",
++      "integrity": "sha512-qOCv9tnXy1SMLkojF1h4hLTZB02CorS3mKzN+a7/q5g7iqZBdVTXzlDk/6yPzvJdaMmamRGLnc+O5kx9ulmcPQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "openharmony"
++      ]
++    },
++    "node_modules/@rollup/rollup-win32-arm64-msvc": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-win32-arm64-msvc/-/rollup-win32-arm64-msvc-4.71.1.tgz",
++      "integrity": "sha512-VDXSfAHbFtFCVAUSxktlj5fjQEjoEfyp4+waR1t/AGV71hJrm/EFT2q2GwExhS7MZ7nFljMPZnld/WBTKBXePQ==",
++      "cpu": [
++        "arm64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ]
++    },
++    "node_modules/@rollup/rollup-win32-ia32-msvc": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-win32-ia32-msvc/-/rollup-win32-ia32-msvc-4.71.1.tgz",
++      "integrity": "sha512-auU34+gvKT+xKM3Z82q3wpBgQwVsD+XGKt7A66tuLZ126vcmrEDHEKK8ml3OOTGai9bnuqcg8z2jngv9e9nSHw==",
++      "cpu": [
++        "ia32"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ]
++    },
++    "node_modules/@rollup/rollup-win32-x64-gnu": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-win32-x64-gnu/-/rollup-win32-x64-gnu-4.71.1.tgz",
++      "integrity": "sha512-1/uH2o6WnCEvlNDy58H1bxR6MCFECfBxKPTenBgnVoG5EhC15xjsRYiDri+lnZXdxLMNJ2pSEDH85tML5S9WAA==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ]
++    },
++    "node_modules/@rollup/rollup-win32-x64-msvc": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/@rollup/rollup-win32-x64-msvc/-/rollup-win32-x64-msvc-4.71.1.tgz",
++      "integrity": "sha512-YYcodNoko0rmfbnCZIy5m9TXIHNy1c5AxtQBANLZqvUQCVY5EmV4rZNQes15IIk/xJg9ISV0FVie4IzdWTOe8Q==",
++      "cpu": [
++        "x64"
++      ],
++      "dev": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "win32"
++      ]
++    },
++    "node_modules/@types/estree": {
++      "version": "1.0.11",
++      "resolved": "https://registry.npmjs.org/@types/estree/-/estree-1.0.11.tgz",
++      "integrity": "sha512-YBdNe5JcjYR0sPhJW1QIeRCmI11YhYvaRuGCs9+WCeTTb+Yhb2BE2XMe5/wAqF10FK5g3+q1PDhQABfT7aX0gg==",
++      "dev": true,
++      "license": "MIT"
++    },
++    "node_modules/@types/node": {
++      "version": "26.6.12",
++      "resolved": "https://registry.npmjs.org/@types/node/-/node-26.6.12.tgz",
++      "integrity": "sha512-h66s0eBOU3ft10iH445vz5xkINr7pxStqYUwrKDsTPlSFX8cpr95NvPL7//EXRZSWHAS5lhQMp+sRWO5a3teXg==",
++      "license": "MIT",
++      "dependencies": {
++        "undici-types": "~8.9.0"
++      }
++    },
++    "node_modules/@types/pako": {
++      "version": "2.0.4",
++      "resolved": "https://registry.npmjs.org/@types/pako/-/pako-2.0.4.tgz",
++      "integrity": "sha512-VWDCbrLeVXJM9fihYodcLiIv0ku+AlOa/TQ1SvYOaBuyrSKgEcro95LJyIsJ4vSo6BXIxOKxiJAat04CmST9Fw==",
++      "license": "MIT"
++    },
++    "node_modules/adm-zip": {
++      "version": "0.6.3",
++      "resolved": "https://registry.npmjs.org/adm-zip/-/adm-zip-0.6.3.tgz",
++      "integrity": "sha512-f3vcU7RXMwe4j+wyQuFDukdS7intYeaFXfvMf5SfnxjwCmCt3QafEGvrsQvOcyK9SWPyJGXlib4NzxMPKNa1Bg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=14.0"
++      }
++    },
++    "node_modules/define-data-property": {
++      "version": "1.1.4",
++      "resolved": "https://registry.npmjs.org/define-data-property/-/define-data-property-1.1.4.tgz",
++      "integrity": "sha512-rBMvIzlpA8v6E+SJZoo++HAYqsLrkg7MSfIinMPFhmkorw7X+dOXVJQs+QT69zGkzMyfDnIMN2Wid1+NbL3T+A==",
++      "license": "MIT",
++      "dependencies": {
++        "es-define-property": "^1.0.0",
++        "es-errors": "^1.3.0",
++        "gopd": "^1.0.1"
++      },
++      "engines": {
++        "node": ">= 0.4"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
++    "node_modules/define-properties": {
++      "version": "1.2.1",
++      "resolved": "https://registry.npmjs.org/define-properties/-/define-properties-1.2.1.tgz",
++      "integrity": "sha512-8QmQKqEASLd5nx0U1B1okLElbUuuttJ/AnYmRXbbbGDWh6uS208EjD4Xqq/I9wK7u0v6O08XhTWnt5XtEbR6Dg==",
++      "license": "MIT",
++      "dependencies": {
++        "define-data-property": "^1.0.1",
++        "has-property-descriptors": "^1.0.0",
++        "object-keys": "^1.1.1"
++      },
++      "engines": {
++        "node": ">= 0.4"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
++    "node_modules/detect-libc": {
++      "version": "2.1.2",
++      "resolved": "https://registry.npmjs.org/detect-libc/-/detect-libc-2.1.2.tgz",
++      "integrity": "sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==",
++      "license": "Apache-2.0",
++      "engines": {
++        "node": ">=8"
++      }
++    },
++    "node_modules/es-define-property": {
++      "version": "1.0.1",
++      "resolved": "https://registry.npmjs.org/es-define-property/-/es-define-property-1.0.1.tgz",
++      "integrity": "sha512-e3nRfgfUZ4rNGL232gUgX06QNyyez04KdjFrF+LTRoOXmrOgFKDg4BCdsjW8EnT69eqdYGmRpJwiPVYNrCaW3g==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 0.4"
++      }
++    },
++    "node_modules/es-errors": {
++      "version": "1.3.0",
++      "resolved": "https://registry.npmjs.org/es-errors/-/es-errors-1.3.0.tgz",
++      "integrity": "sha512-Zf5H2Kxt2xjTvbJvP2ZWLEICxA6j+hAmMzIlypy4xcBg1vKVnx89Wy0GbS+kf5cwCVFFzdCFh2XSCFNULS6csw==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 0.4"
++      }
++    },
++    "node_modules/esbuild": {
++      "version": "0.25.12",
++      "resolved": "https://registry.npmjs.org/esbuild/-/esbuild-0.25.12.tgz",
++      "integrity": "sha512-bbPBYYrtZbkt6Os6FiTLCTFxvq4tt3JKall1vRwshA3fdVztsLAatFaZobhkBC8/BrPetoa0oksYoKXoG4ryJg==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "bin": {
++        "esbuild": "bin/esbuild"
++      },
++      "engines": {
++        "node": ">=18"
++      },
++      "optionalDependencies": {
++        "@esbuild/aix-ppc64": "0.25.12",
++        "@esbuild/android-arm": "0.25.12",
++        "@esbuild/android-arm64": "0.25.12",
++        "@esbuild/android-x64": "0.25.12",
++        "@esbuild/darwin-arm64": "0.25.12",
++        "@esbuild/darwin-x64": "0.25.12",
++        "@esbuild/freebsd-arm64": "0.25.12",
++        "@esbuild/freebsd-x64": "0.25.12",
++        "@esbuild/linux-arm": "0.25.12",
++        "@esbuild/linux-arm64": "0.25.12",
++        "@esbuild/linux-ia32": "0.25.12",
++        "@esbuild/linux-loong64": "0.25.12",
++        "@esbuild/linux-mips64el": "0.25.12",
++        "@esbuild/linux-ppc64": "0.25.12",
++        "@esbuild/linux-riscv64": "0.25.12",
++        "@esbuild/linux-s390x": "0.25.12",
++        "@esbuild/linux-x64": "0.25.12",
++        "@esbuild/netbsd-arm64": "0.25.12",
++        "@esbuild/netbsd-x64": "0.25.12",
++        "@esbuild/openbsd-arm64": "0.25.12",
++        "@esbuild/openbsd-x64": "0.25.12",
++        "@esbuild/openharmony-arm64": "0.25.12",
++        "@esbuild/sunos-x64": "0.25.12",
++        "@esbuild/win32-arm64": "0.25.12",
++        "@esbuild/win32-ia32": "0.25.12",
++        "@esbuild/win32-x64": "0.25.12"
++      }
++    },
++    "node_modules/escape-string-regexp": {
++      "version": "4.0.0",
++      "resolved": "https://registry.npmjs.org/escape-string-regexp/-/escape-string-regexp-4.0.0.tgz",
++      "integrity": "sha512-TtpcNJ3XAzx3Gq8sWRzJaVajRs0uVxA2YAkdb1jm2YkPz4G6egUFAyA3n5vtEIZefPk5Wa4UXbKuS5fKkJWdgA==",
++      "license": "MIT",
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/fast-png": {
++      "version": "6.4.0",
++      "resolved": "https://registry.npmjs.org/fast-png/-/fast-png-6.4.0.tgz",
++      "integrity": "sha512-kAqZq1TlgBjZcLr5mcN6NP5Rv4V2f22z00c3g8vRrwkcqjerx7BEhPbOnWCPqaHUl2XWQBJQvOT/FQhdMT7X/Q==",
++      "license": "MIT",
++      "dependencies": {
++        "@types/pako": "^2.0.3",
++        "iobuffer": "^5.3.2",
++        "pako": "^2.1.0"
++      }
++    },
++    "node_modules/fdir": {
++      "version": "6.5.0",
++      "resolved": "https://registry.npmjs.org/fdir/-/fdir-6.5.0.tgz",
++      "integrity": "sha512-tIbYtZbucOs0BRGqPJkshJUYdL+SDH7dVM8gjy+ERp3WAUjLEFJE+02kanyHtwjWOnwrKYBiwAmM0p4kLJAnXg==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=12.0.0"
++      },
++      "peerDependencies": {
++        "picomatch": "^3 || ^4"
++      },
++      "peerDependenciesMeta": {
++        "picomatch": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/flatbuffers": {
++      "version": "25.9.23",
++      "resolved": "https://registry.npmjs.org/flatbuffers/-/flatbuffers-25.9.23.tgz",
++      "integrity": "sha512-MI1qs7Lo4Syw0EOzUl0xjs2lsoeqFku44KpngfIduHBYvzm8h2+7K8YMQh1JtVVVrUvhLpNwqVi4DERegUJhPQ==",
++      "license": "Apache-2.0"
++    },
++    "node_modules/fsevents": {
++      "version": "2.3.3",
++      "resolved": "https://registry.npmjs.org/fsevents/-/fsevents-2.3.3.tgz",
++      "integrity": "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw==",
++      "dev": true,
++      "hasInstallScript": true,
++      "license": "MIT",
++      "optional": true,
++      "os": [
++        "darwin"
++      ],
++      "engines": {
++        "node": "^8.16.0 || ^10.6.0 || >=11.0.0"
++      }
++    },
++    "node_modules/global-agent": {
++      "version": "4.1.11",
++      "resolved": "https://registry.npmjs.org/global-agent/-/global-agent-4.1.11.tgz",
++      "integrity": "sha512-QNT+6BLq0al4K+FsOd/pYdU16Uc9WrT9TV0JOc5cbnlq8ouvrRT/izYMG6LDcYxUGxWNnMQUYYFn6itjUShYRg==",
++      "license": "BSD-3-Clause",
++      "dependencies": {
++        "globalthis": "^1.0.2",
++        "matcher": "^4.0.0",
++        "semver": "^7.3.5",
++        "serialize-error": "^8.1.0"
++      },
++      "engines": {
++        "node": ">=10.0"
++      }
++    },
++    "node_modules/globalthis": {
++      "version": "1.0.4",
++      "resolved": "https://registry.npmjs.org/globalthis/-/globalthis-1.0.4.tgz",
++      "integrity": "sha512-DpLKbNU4WylpxJykQujfCcwYWiV/Jhm50Goo0wrVILAv5jOr9d+H+UR3PhSCD2rCCEIg0uc+G+muBTwD54JhDQ==",
++      "license": "MIT",
++      "dependencies": {
++        "define-properties": "^1.2.1",
++        "gopd": "^1.0.1"
++      },
++      "engines": {
++        "node": ">= 0.4"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
++    "node_modules/gopd": {
++      "version": "1.2.0",
++      "resolved": "https://registry.npmjs.org/gopd/-/gopd-1.2.0.tgz",
++      "integrity": "sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 0.4"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
++    "node_modules/guid-typescript": {
++      "version": "1.0.9",
++      "resolved": "https://registry.npmjs.org/guid-typescript/-/guid-typescript-1.0.9.tgz",
++      "integrity": "sha512-Y8T4vYhEfwJOTbouREvG+3XDsjr8E3kIr7uf+JZ0BYloFsttiHU0WfvANVsR7TxNUJa/WpCnw/Ino/p+DeBhBQ==",
++      "license": "ISC"
++    },
++    "node_modules/has-property-descriptors": {
++      "version": "1.0.2",
++      "resolved": "https://registry.npmjs.org/has-property-descriptors/-/has-property-descriptors-1.0.2.tgz",
++      "integrity": "sha512-55JNKuIW+vq4Ke1BjOTjM2YctQIvCT7GFzHwmfZPGo5wnrgkid0YQtnAleFSqumZm4az3n2BS+erby5ipJdgrg==",
++      "license": "MIT",
++      "dependencies": {
++        "es-define-property": "^1.0.0"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/ljharb"
++      }
++    },
++    "node_modules/iobuffer": {
++      "version": "5.4.0",
++      "resolved": "https://registry.npmjs.org/iobuffer/-/iobuffer-5.4.0.tgz",
++      "integrity": "sha512-DRebOWuqDvxunfkNJAlc3IzWIPD5xVxwUNbHr7xKB8E6aLJxIPfNX3CoMJghcFjpv6RWQsrcJbghtEwSPoJqMA==",
++      "license": "MIT"
++    },
++    "node_modules/long": {
++      "version": "5.3.2",
++      "resolved": "https://registry.npmjs.org/long/-/long-5.3.2.tgz",
++      "integrity": "sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==",
++      "license": "Apache-2.0"
++    },
++    "node_modules/matcher": {
++      "version": "4.0.0",
++      "resolved": "https://registry.npmjs.org/matcher/-/matcher-4.0.0.tgz",
++      "integrity": "sha512-S6x5wmcDmsDRRU/c2dkccDwQPXoFczc5+HpQ2lON8pnvHlnvHAHj5WlLVvw6n6vNyHuVugYrFohYxbS+pvFpKQ==",
++      "license": "MIT",
++      "dependencies": {
++        "escape-string-regexp": "^4.0.0"
++      },
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/nanoid": {
++      "version": "3.3.20",
++      "resolved": "https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz",
++      "integrity": "sha512-uKdg2G3GNCKQn9byYOpxbGqrT2fGO5KRt5J/8b3pok8rT6qxGWF6hxMyJiEYtAf+FVyYuD9hRaDqX5uPFYJ4ZQ==",
++      "dev": true,
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/ai"
++        }
++      ],
++      "license": "MIT",
++      "bin": {
++        "nanoid": "bin/nanoid.cjs"
++      },
++      "engines": {
++        "node": "^10 || ^12 || ^13.7 || ^14 || >=15.0.1"
++      }
++    },
++    "node_modules/object-keys": {
++      "version": "1.1.1",
++      "resolved": "https://registry.npmjs.org/object-keys/-/object-keys-1.1.1.tgz",
++      "integrity": "sha512-NuAESUOUMrlIXOfHKzD6bpPu3tYt3xvjNdRIQ+FeT0lNb4K8WR70CaDxhuNguS2XG+GjkyMwOzsN5ZktImfhLA==",
++      "license": "MIT",
++      "engines": {
++        "node": ">= 0.4"
++      }
++    },
++    "node_modules/onnxruntime-common": {
++      "version": "1.31.1",
++      "resolved": "https://registry.npmjs.org/onnxruntime-common/-/onnxruntime-common-1.31.1.tgz",
++      "integrity": "sha512-F+nnYNiQtmNJ95V6R/isBJqiVpdANCrsMEg1OaF+Bkbl3GAtzWLR7Ng17Ld0QtYtYJyotOHPJzOQn1Y6PLZjpg==",
++      "license": "MIT"
++    },
++    "node_modules/onnxruntime-node": {
++      "version": "1.31.1",
++      "resolved": "https://registry.npmjs.org/onnxruntime-node/-/onnxruntime-node-1.31.1.tgz",
++      "integrity": "sha512-ijnSghbDHVWaQ2nDPmVccPlCHI8kH1Mx1aJ4a/qzRP16bBcVs4E3EqZQKZCkhWnbqN1tuQWxagimFtDpbPYYQw==",
++      "hasInstallScript": true,
++      "license": "MIT",
++      "os": [
++        "win32",
++        "darwin",
++        "linux"
++      ],
++      "dependencies": {
++        "adm-zip": "^0.6.0",
++        "global-agent": "^4.1.3",
++        "onnxruntime-common": "1.31.1"
++      }
++    },
++    "node_modules/onnxruntime-web": {
++      "version": "1.31.1",
++      "resolved": "https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.31.1.tgz",
++      "integrity": "sha512-5GeH+bWQ+HxM10z7erGlsWqryrwMbSvm/1tkIsKTT48g0fI19VXVVC435t4t7VsPdSQeS7NmuZPXrQ73k82URw==",
++      "license": "MIT",
++      "dependencies": {
++        "flatbuffers": "^25.1.24",
++        "guid-typescript": "^1.0.9",
++        "long": "^5.2.3",
++        "onnxruntime-common": "1.31.1",
++        "platform": "^1.3.6",
++        "protobufjs": "^7.2.4"
++      }
++    },
++    "node_modules/pako": {
++      "version": "2.2.0",
++      "resolved": "https://registry.npmjs.org/pako/-/pako-2.2.0.tgz",
++      "integrity": "sha512-zJq6RP/5q+TO2OpFV3FHzlPnFjmkb7Nc99a5SNjJE+uu/PkpChs+NIZSSzbBoD+6kjiISXjfYdwj1ZRQ81dz/w==",
++      "funding": [
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/puzrin"
++        },
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/nodeca"
++        }
++      ],
++      "license": "(MIT AND Zlib)"
++    },
++    "node_modules/picocolors": {
++      "version": "1.1.1",
++      "resolved": "https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz",
++      "integrity": "sha512-xceH2snhtb5M9liqDsmEw56le376mTZkEX/jEb/RxNFyegNul7eNslCXP9FDj/Lcu0X8KEyMceP2ntpaHrDEVA==",
++      "dev": true,
++      "license": "ISC"
++    },
++    "node_modules/picomatch": {
++      "version": "4.0.7",
++      "resolved": "https://registry.npmjs.org/picomatch/-/picomatch-4.0.7.tgz",
++      "integrity": "sha512-qcJu88Q2IWqJsDD529JKMdwGm/dvInW4HvQnRwiH9JtihJvzGOscDtHE3x1pBKeUOTysQ8kVmLnJ2kJu7yhcGA==",
++      "dev": true,
++      "license": "MIT",
++      "engines": {
++        "node": ">=12"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/jonschlinkert"
++      }
++    },
++    "node_modules/platform": {
++      "version": "1.3.6",
++      "resolved": "https://registry.npmjs.org/platform/-/platform-1.3.6.tgz",
++      "integrity": "sha512-fnWVljUchTro6RiCFvCXBbNhJc2NijN7oIQxbwsyL0buWJPG85v81ehlHI9fXrJsMNgTofEoWIQeClKpgxFLrg==",
++      "license": "MIT"
++    },
++    "node_modules/postcss": {
++      "version": "8.5.35",
++      "resolved": "https://registry.npmjs.org/postcss/-/postcss-8.5.35.tgz",
++      "integrity": "sha512-BcO2AITrmcLMT9E6ePMePF2b8zIO3bDQrwcojnCZFncJ0V5cdITS09TOST7mj1wm/lCCMPmwkYUX3kY5zdLifA==",
++      "dev": true,
++      "funding": [
++        {
++          "type": "opencollective",
++          "url": "https://opencollective.com/postcss/"
++        },
++        {
++          "type": "tidelift",
++          "url": "https://tidelift.com/funding/github/npm/postcss"
++        },
++        {
++          "type": "github",
++          "url": "https://github.com/sponsors/ai"
++        }
++      ],
++      "license": "MIT",
++      "dependencies": {
++        "nanoid": "^3.3.20",
++        "picocolors": "^1.1.1",
++        "source-map-js": "^1.3.0"
++      },
++      "engines": {
++        "node": "^10 || ^12 || >=14"
++      }
++    },
++    "node_modules/protobufjs": {
++      "version": "7.6.6",
++      "resolved": "https://registry.npmjs.org/protobufjs/-/protobufjs-7.6.6.tgz",
++      "integrity": "sha512-dYDWdjSl5RNb7SgPxGQcRU+GtvP7s2fpkrY0r432PcOIaZ0/rBcxEZnQN67iJhFuQiVw754JDoPruPCNdGsbjg==",
++      "hasInstallScript": true,
++      "license": "BSD-3-Clause",
++      "dependencies": {
++        "@protobufjs/aspromise": "^1.1.2",
++        "@protobufjs/base64": "^1.1.2",
++        "@protobufjs/codegen": "^2.0.5",
++        "@protobufjs/eventemitter": "^1.1.1",
++        "@protobufjs/fetch": "^1.1.1",
++        "@protobufjs/float": "^1.0.2",
++        "@protobufjs/path": "^1.1.2",
++        "@protobufjs/pool": "^1.1.0",
++        "@protobufjs/utf8": "^1.1.1",
++        "@types/node": ">=13.7.0",
++        "long": "^5.3.2"
++      },
++      "engines": {
++        "node": ">=12.0.0"
++      }
++    },
++    "node_modules/rollup": {
++      "version": "4.71.1",
++      "resolved": "https://registry.npmjs.org/rollup/-/rollup-4.71.1.tgz",
++      "integrity": "sha512-5Wu/klxqKQmw8Nm0fihfD8bLQjvHMxaqp1sfJlfWg1mMkKpHcvxeBte2r3Jl1H9Dedm+BheVRtF6Arfsy0+0AQ==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "@types/estree": "^1.0.11"
++      },
++      "bin": {
++        "rollup": "dist/bin/rollup"
++      },
++      "engines": {
++        "node": ">=18.0.0",
++        "npm": ">=8.0.0"
++      },
++      "optionalDependencies": {
++        "@rollup/rollup-android-arm-eabi": "4.71.1",
++        "@rollup/rollup-android-arm64": "4.71.1",
++        "@rollup/rollup-android-x64": "4.71.1",
++        "@rollup/rollup-darwin-arm64": "4.71.1",
++        "@rollup/rollup-darwin-x64": "4.71.1",
++        "@rollup/rollup-freebsd-arm64": "4.71.1",
++        "@rollup/rollup-freebsd-x64": "4.71.1",
++        "@rollup/rollup-linux-arm-gnueabihf": "4.71.1",
++        "@rollup/rollup-linux-arm-musleabihf": "4.71.1",
++        "@rollup/rollup-linux-arm64-gnu": "4.71.1",
++        "@rollup/rollup-linux-arm64-musl": "4.71.1",
++        "@rollup/rollup-linux-loong64-gnu": "4.71.1",
++        "@rollup/rollup-linux-loong64-musl": "4.71.1",
++        "@rollup/rollup-linux-ppc64-gnu": "4.71.1",
++        "@rollup/rollup-linux-ppc64-musl": "4.71.1",
++        "@rollup/rollup-linux-riscv64-gnu": "4.71.1",
++        "@rollup/rollup-linux-riscv64-musl": "4.71.1",
++        "@rollup/rollup-linux-s390x-gnu": "4.71.1",
++        "@rollup/rollup-linux-x64-gnu": "4.71.1",
++        "@rollup/rollup-linux-x64-musl": "4.71.1",
++        "@rollup/rollup-openbsd-x64": "4.71.1",
++        "@rollup/rollup-openharmony-arm64": "4.71.1",
++        "@rollup/rollup-win32-arm64-msvc": "4.71.1",
++        "@rollup/rollup-win32-ia32-msvc": "4.71.1",
++        "@rollup/rollup-win32-x64-gnu": "4.71.1",
++        "@rollup/rollup-win32-x64-msvc": "4.71.1",
++        "fsevents": "~2.3.2"
++      }
++    },
++    "node_modules/semver": {
++      "version": "7.8.6",
++      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz",
++      "integrity": "sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==",
++      "license": "ISC",
++      "bin": {
++        "semver": "bin/semver.js"
++      },
++      "engines": {
++        "node": ">=10"
++      }
++    },
++    "node_modules/serialize-error": {
++      "version": "8.1.0",
++      "resolved": "https://registry.npmjs.org/serialize-error/-/serialize-error-8.1.0.tgz",
++      "integrity": "sha512-3NnuWfM6vBYoy5gZFvHiYsVbafvI9vZv/+jlIigFn4oP4zjNPK3LhcY0xSCgeb1a5L8jO71Mit9LlNoi2UfDDQ==",
++      "license": "MIT",
++      "dependencies": {
++        "type-fest": "^0.20.2"
++      },
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/sharp": {
++      "version": "0.35.6",
++      "resolved": "https://registry.npmjs.org/sharp/-/sharp-0.35.6.tgz",
++      "integrity": "sha512-6MTx2/BiKtKIqmYG49Rovjaw9pSk/CM8w4Dy6gMCPFKw+ZpK/icwIJQnEGlkIzCR+HS4arUBzxNM6sE9CgNyeA==",
++      "license": "Apache-2.0",
++      "dependencies": {
++        "@img/colour": "^1.1.0",
++        "detect-libc": "^2.1.2",
++        "semver": "^7.8.6"
++      },
++      "engines": {
++        "node": ">=20.9.0"
++      },
++      "funding": {
++        "url": "https://opencollective.com/libvips"
++      },
++      "optionalDependencies": {
++        "@img/sharp-darwin-arm64": "0.35.6",
++        "@img/sharp-darwin-x64": "0.35.6",
++        "@img/sharp-freebsd-wasm32": "0.35.6",
++        "@img/sharp-libvips-darwin-arm64": "1.3.5",
++        "@img/sharp-libvips-darwin-x64": "1.3.5",
++        "@img/sharp-libvips-linux-arm": "1.3.5",
++        "@img/sharp-libvips-linux-arm64": "1.3.5",
++        "@img/sharp-libvips-linux-ppc64": "1.3.5",
++        "@img/sharp-libvips-linux-riscv64": "1.3.5",
++        "@img/sharp-libvips-linux-s390x": "1.3.5",
++        "@img/sharp-libvips-linux-x64": "1.3.5",
++        "@img/sharp-libvips-linuxmusl-arm64": "1.3.5",
++        "@img/sharp-libvips-linuxmusl-x64": "1.3.5",
++        "@img/sharp-linux-arm": "0.35.6",
++        "@img/sharp-linux-arm64": "0.35.6",
++        "@img/sharp-linux-ppc64": "0.35.6",
++        "@img/sharp-linux-riscv64": "0.35.6",
++        "@img/sharp-linux-s390x": "0.35.6",
++        "@img/sharp-linux-x64": "0.35.6",
++        "@img/sharp-linuxmusl-arm64": "0.35.6",
++        "@img/sharp-linuxmusl-x64": "0.35.6",
++        "@img/sharp-webcontainers-wasm32": "0.35.6",
++        "@img/sharp-win32-arm64": "0.35.6",
++        "@img/sharp-win32-ia32": "0.35.6",
++        "@img/sharp-win32-x64": "0.35.6"
++      },
++      "peerDependenciesMeta": {
++        "@types/node": {
++          "optional": true
++        }
++      }
++    },
++    "node_modules/source-map-js": {
++      "version": "1.3.0",
++      "resolved": "https://registry.npmjs.org/source-map-js/-/source-map-js-1.3.0.tgz",
++      "integrity": "sha512-pdUVfIWcK0kCgK831ibqkZDcL7I9zljjOu0TQFnA+fiQ6y1CYqYB7RkTOHHO45FGMg5P/Mvk/+4ToQ7gAYAL5Q==",
++      "dev": true,
++      "license": "BSD-3-Clause",
++      "engines": {
++        "node": ">=6.0.0"
++      }
++    },
++    "node_modules/tinyglobby": {
++      "version": "0.2.17",
++      "resolved": "https://registry.npmjs.org/tinyglobby/-/tinyglobby-0.2.17.tgz",
++      "integrity": "sha512-wXR/dYpcqKmfWpEdZjiKJOwCNFndD0DMnrW/cYjVGttEkBfVgcLFHoNrlj47mjOVic9yyNu65alsgF4NQyTa2g==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "fdir": "^6.5.0",
++        "picomatch": "^4.0.4"
++      },
++      "engines": {
++        "node": ">=12.0.0"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/SuperchupuDev"
++      }
++    },
++    "node_modules/tslib": {
++      "version": "2.9.1",
++      "resolved": "https://registry.npmjs.org/tslib/-/tslib-2.9.1.tgz",
++      "integrity": "sha512-a4Ux9VKuIMHsOS7ENbEq6hK2ZGYIT27Rtl0E4eD9KqwxhKiQeMZE/9xb3IdYwWaSOyIBQLExhQgXDTYoiCxnWA==",
++      "license": "0BSD",
++      "optional": true
++    },
++    "node_modules/type-fest": {
++      "version": "0.20.2",
++      "resolved": "https://registry.npmjs.org/type-fest/-/type-fest-0.20.2.tgz",
++      "integrity": "sha512-Ne+eE4r0/iWnpAxD852z3A+N0Bt5RN//NjJwRd2VFHEmrywxf5vsZlh4R6lixl6B+wz/8d+maTSAkN1FIkI3LQ==",
++      "license": "(MIT OR CC0-1.0)",
++      "engines": {
++        "node": ">=10"
++      },
++      "funding": {
++        "url": "https://github.com/sponsors/sindresorhus"
++      }
++    },
++    "node_modules/undici-types": {
++      "version": "8.9.0",
++      "resolved": "https://registry.npmjs.org/undici-types/-/undici-types-8.9.0.tgz",
++      "integrity": "sha512-KTDyRTYX8sWmKXAikPHHSyc63CRPETMctyjKFupcC6OBLXT3xsN0e9aF7m+mIXutFWpUXuedtowG7iLOzp0kQg==",
++      "license": "MIT"
++    },
++    "node_modules/vite": {
++      "version": "6.4.1",
++      "resolved": "https://registry.npmjs.org/vite/-/vite-6.4.1.tgz",
++      "integrity": "sha512-+Oxm7q9hDoLMyJOYfUYBuHQo+dkAloi33apOPP56pzj+vsdJDzr+j1NISE5pyaAuKL4A3UD34qd0lx5+kfKp2g==",
++      "dev": true,
++      "license": "MIT",
++      "dependencies": {
++        "esbuild": "^0.25.0",
++        "fdir": "^6.4.4",
++        "picomatch": "^4.0.2",
++        "postcss": "^8.5.3",
++        "rollup": "^4.34.9",
++        "tinyglobby": "^0.2.13"
++      },
++      "bin": {
++        "vite": "bin/vite.js"
++      },
++      "engines": {
++        "node": "^18.0.0 || ^20.0.0 || >=22.0.0"
++      },
++      "funding": {
++        "url": "https://github.com/vitejs/vite?sponsor=1"
++      },
++      "optionalDependencies": {
++        "fsevents": "~2.3.3"
++      },
++      "peerDependencies": {
++        "@types/node": "^18.0.0 || ^20.0.0 || >=22.0.0",
++        "jiti": ">=1.21.0",
++        "less": "*",
++        "lightningcss": "^1.21.0",
++        "sass": "*",
++        "sass-embedded": "*",
++        "stylus": "*",
++        "sugarss": "*",
++        "terser": "^5.16.0",
++        "tsx": "^4.8.1",
++        "yaml": "^2.4.2"
++      },
++      "peerDependenciesMeta": {
++        "@types/node": {
++          "optional": true
++        },
++        "jiti": {
++          "optional": true
++        },
++        "less": {
++          "optional": true
++        },
++        "lightningcss": {
++          "optional": true
++        },
++        "sass": {
++          "optional": true
++        },
++        "sass-embedded": {
++          "optional": true
++        },
++        "stylus": {
++          "optional": true
++        },
++        "sugarss": {
++          "optional": true
++        },
++        "terser": {
++          "optional": true
++        },
++        "tsx": {
++          "optional": true
++        },
++        "yaml": {
++          "optional": true
++        }
++      }
++    }
++  }
++}
+diff --git a/browser/package.json b/browser/package.json
+new file mode 100644
+index 0000000..de32b52
+--- /dev/null
++++ b/browser/package.json
+@@ -0,0 +1,18 @@
++{
++  "name": "yardview-browser",
++  "version": "1.0.0",
++  "private": true,
++  "type": "module",
++  "scripts": {
++    "prebuild": "node scripts/copy-assets.mjs",
++    "build": "vite build",
++    "test": "node --test tests/*.test.js"
++  },
++  "dependencies": {
++    "@huggingface/transformers": "4.4.0",
++    "fast-png": "6.4.0"
++  },
++  "devDependencies": {
++    "vite": "6.4.1"
++  }
++}
+diff --git a/browser/scripts/copy-assets.mjs b/browser/scripts/copy-assets.mjs
+new file mode 100644
+index 0000000..577e626
+--- /dev/null
++++ b/browser/scripts/copy-assets.mjs
+@@ -0,0 +1,4 @@
++import {cp,mkdir} from 'node:fs/promises';
++await mkdir(new URL('../public/',import.meta.url),{recursive:true});
++await cp(new URL('../../static/assets/',import.meta.url),new URL('../public/assets/',import.meta.url),{recursive:true});
++await cp(new URL('../../static/styles.css',import.meta.url),new URL('../public/styles.css',import.meta.url));
+diff --git a/browser/src/app.js b/browser/src/app.js
+new file mode 100644
+index 0000000..4550a45
+--- /dev/null
++++ b/browser/src/app.js
+@@ -0,0 +1,176 @@
++import {volume} from "./volume.js";
++"use strict";
++const $=id=>document.getElementById(id);
++const originalLoads=["Green cab / ochre bed","White cab / black bed","Orange cab / green bed","Yellow cab / red bed","Yellow cab / black bed","Red cab / grey bed","Teal cab / rust bed","Grey cab / blue bed","White cab / red bed","Orange cab / blue bed","Blue cab / yellow bed","White cab / green bed"];
++const views=["top","rear"];
++const src=(view,i)=>"./assets/"+view+"/load-"+String(i+1).padStart(2,"0")+".jpg";
++const id=i=>"LD-"+String(i+1).padStart(3,"0");
++let index=0, generation=0, busy=false;
++const uploads={top:null,rear:null};
++let modelReady=false, worker=null, pending=null;
++if(!navigator.gpu){$("device").value="wasm";$("device").options[0].disabled=true;}
++const safeText=(parent,text,tag="p",className="")=>{const e=document.createElement(tag);e.textContent=text;e.className=className;parent.append(e);return e;};
++const setStatus=text=>$("status").textContent=text;
++function resetOutput(){
++  generation++; if(pending){worker.terminate();worker=null;pending.reject(new Error("Selection changed."));pending=null;modelReady=false;} busy=false; $("empty").classList.remove("err"); $("run").disabled=false; $("results").hidden=true; $("results").replaceChildren(); $("empty").hidden=false;
++  $("empty").textContent="Choose a method and run inference."; $("tag").textContent="Awaiting run";$("heading").textContent="Inference output";setStatus("Ready");
++}
++function updateSample(i){
++  index=(i+originalLoads.length)%originalLoads.length;
++  for(const v of views){
++    if(uploads[v])URL.revokeObjectURL(uploads[v].url);
++    uploads[v]=null;$(v).src=src(v,index);$("upload"+(v==="top"?"Top":"Rear")).value="";
++  }
++  $("subtitle").textContent=id(index)+" / "+originalLoads[index]+" / Generated demonstration images";
++  $("roiTop").value=index<4?"28,18,96,80":index<8?"27,17,95,84":"25,16,95,83"; $("roiRear").value="0,0,100,100";
++  [...$("list").children].forEach((b,n)=>b.setAttribute("aria-pressed",String(n===index)));
++  resetOutput();
++}
++originalLoads.forEach((name,i)=>{
++  const button=document.createElement("button");button.className="sample"; const img=new Image();img.src=src("top",i);img.alt="";
++  const text=document.createElement("span");safeText(text,id(i),"small");text.append(name);button.append(img,text);button.addEventListener("click",()=>updateSample(i));$("list").append(button);
++});
++for(const v of views){
++  $("upload"+(v==="top"?"Top":"Rear")).addEventListener("change",event=>{
++    const file=event.target.files[0];
++    if(uploads[v])URL.revokeObjectURL(uploads[v].url);
++    uploads[v]=file?{file,url:URL.createObjectURL(file)}:null;
++    $(v).src=uploads[v]?.url??src(v,index);
++    $("roi"+(v==="top"?"Top":"Rear")).value="0,0,100,100";
++    $("subtitle").textContent=id(index)+" / "+views.filter(key=>uploads[key]).map(key=>key+" user-provided").join(", ")+" / other selected views may be generated";
++    resetOutput();
++  });
++}
++$("prev").onclick=()=>updateSample(index-1);$("next").onclick=()=>updateSample(index+1);
++$("mode").onchange=()=>{$("detectConfig").hidden=$("mode").value!=="detect";$("volumeConfig").hidden=$("mode").value!=="volume";resetOutput();};
++$("synthetic").onchange=()=>{$("depthFiles").hidden=$("synthetic").checked;resetOutput();};
++document.querySelectorAll("[data-preview]").forEach(b=>b.onclick=()=>openPreview($(b.dataset.preview).src,b.dataset.preview+" image"));
++$("close").onclick=()=>$("viewer").close();
++function openPreview(url,caption){$("large").src=url;$("caption").textContent=caption;$("viewer").showModal();}
++function refreshStatus(){
++  $("modelStatus").textContent=modelReady?"Model is loaded in this browser.":"First detection downloads ~364 MB of weights. WebGPU recommended; CPU may be very slow.";
++}
++async function browserDetect(img,form,expected){
++  const canvas=document.createElement("canvas");canvas.width=img.naturalWidth;canvas.height=img.naturalHeight;
++  if(canvas.width*canvas.height>16000000)throw Error("Use an RGB image with no more than 16 million pixels.");
++  const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0);
++  const pixels=ctx.getImageData(0,0,canvas.width,canvas.height).data.buffer;
++  if(!worker){
++    worker=new Worker(new URL("./worker.js",import.meta.url),{type:"module"});
++    worker.onmessage=({data:m})=>{
++      if(!pending||pending.id!==m.id)return;
++      if(m.kind==="progress"){
++        const p=m.progress;
++        if(p.phase==="infer")setStatus("Running crop "+p.crop+" / "+p.total+" ("+p.device+")");
++        else if(p.status==="progress"&&p.file?.includes(".onnx"))setStatus("Downloading weights "+Math.round(p.progress||0)+"%");
++        else if(p.status==="initiate")setStatus("Loading model files…");
++      }else{
++        const {resolve,reject}=pending;pending=null;
++        if(m.kind==="result"){modelReady=true;resolve(m.result);}else{modelReady=false;reject(new Error(m.error+" Try CPU/WASM if WebGPU is unsupported, or use a desktop browser with sufficient memory."));}
++      }
++    };
++    worker.onerror=e=>{if(pending){pending.reject(Error(e.message||"Browser inference worker failed."));pending=null;}worker.terminate();worker=null;modelReady=false;};
++  }
++  return new Promise((resolve,reject)=>{pending={id:expected,resolve,reject};worker.postMessage({id:expected,pixels,width:canvas.width,height:canvas.height,options:{classes:form.get("classes"),threshold:form.get("threshold"),text_threshold:form.get("text_threshold"),strategy:form.get("strategy"),clean:form.get("clean")==="true",roi:form.get("roi"),device:$("device").value}},[pixels]);});
++}
++async function detectView(v,expected){
++  let file=uploads[v]?.file;
++  if(!file){
++    const resp=await fetch(src(v,index));
++    if(!resp.ok)throw new Error("Sample image unavailable.");
++    file=await resp.blob();
++  }
++  const img=$(v);
++  await img.decode();
++  if(expected!==generation)throw new Error("Selection changed.");
++  const form=new FormData();form.append("image",file,uploads[v]?.file.name||v+".jpg");
++  form.append("classes",$("classes").value);form.append("threshold",$("threshold").value);form.append("text_threshold",$("textThreshold").value);
++  form.append("strategy",$("strategy").value);form.append("clean",String($("clean").checked));form.append("roi",$("roi"+(v==="top"?"Top":"Rear")).value);
++  const data=await browserDetect(img,form,expected);
++  if(expected!==generation)throw new Error("Selection changed.");
++  return {data,image:img,view:v};
++}
++function renderDetect(data,img,v,parent){
++  const article=document.createElement("article");article.className="result-card";
++  const row=document.createElement("div");row.className="row";
++  safeText(row,v==="top"?"Overhead detections":"Rear-view detections","h2");
++  safeText(row,data.detections.length+" regions · "+data.crop_passes+" crops · "+data.inference_seconds+" s","small");article.append(row);
++  const canvas=document.createElement("canvas");canvas.width=data.image_width;canvas.height=data.image_height;
++  const ctx=canvas.getContext("2d");ctx.drawImage(img,0,0,canvas.width,canvas.height);
++  if(data.roi){const [l,t,r,b]=data.roi;ctx.save();ctx.strokeStyle="#f7d47c";ctx.lineWidth=Math.max(1,canvas.width/500);ctx.setLineDash([5,4]);ctx.strokeRect(l,t,r-l,b-t);ctx.restore();}
++  const colors=["#52f4c2","#ffc34d","#93c7ff","#f480cf","#f5ed70","#ff8d6e"];
++  const palette=new Map();
++  for(const d of data.detections){
++    if(!palette.has(d.label))palette.set(d.label,colors[palette.size%colors.length]);
++    const col=palette.get(d.label);const [x1,y1,x2,y2]=d.box;
++    const f=Math.max(10,Math.round(canvas.width/70)),line=Math.max(2,Math.round(canvas.width/350));
++    const label=d.label+" "+Math.round(d.score*100)+"%";
++    ctx.font="bold "+f+"px Arial";ctx.lineWidth=line;ctx.strokeStyle=col;
++    ctx.strokeRect(x1,y1,x2-x1,y2-y1);
++    const y=Math.max(0,y1-f-5),w=Math.min(canvas.width-x1,ctx.measureText(label).width+10);
++    ctx.fillStyle=col;ctx.fillRect(x1,y,w,f+5);ctx.fillStyle="#112931";ctx.fillText(label,x1+4,y+f,w-8);
++  }
++  const button=document.createElement("button");button.className="image";button.setAttribute("aria-label","Enlarge "+v+" detections");button.onclick=()=>openPreview(canvas.toDataURL(),v+" model output");button.append(canvas);article.append(button);
++  const summary=document.createElement("div");summary.className="summary";
++  safeText(summary,data.model+" · "+data.device.toUpperCase()+" · "+data.strategy+" · "+data.scoring+" · "+(data.crop_artifacts_suppressed||0)+" crop artifacts suppressed","small");
++  if(!data.detections.length)safeText(summary,"No detections at the selected thresholds. Try another category or threshold.");
++  else{
++    const ul=document.createElement("ul");ul.className="count-table";
++    for(const [label,n] of Object.entries(data.counts)){const li=document.createElement("li");safeText(li,label,"span");safeText(li,String(n),"strong");ul.append(li);}
++    summary.append(ul);
++  }
++  article.append(summary);parent.append(article);
++}
++async function runDetection(expected){
++  $("heading").textContent="Real model detections";$("tag").textContent="Grounding DINO";
++  const selected=$("view").value==="both"?views:[$("view").value];
++  const grid=document.createElement("div");grid.className="result-grid";$("results").append(grid);
++  for(const v of selected){
++    if(expected!==generation)return;
++    setStatus("Running "+v+" model…");
++    const r=await detectView(v,expected);
++    if(expected!==generation)return;
++    $("results").hidden=false;$("empty").hidden=true;renderDetect(r.data,r.image,v,grid);
++  }
++  safeText($("results"),"Views are separate model predictions. Do not add the counts as unique physical objects.","p","muted");
++  refreshStatus();
++}
++function tile(parent,name,value){
++  const div=document.createElement("div");div.className="metric-tile";safeText(div,name,"small");safeText(div,value,"strong");parent.append(div);
++}
++async function runVolume(expected){
++  setStatus("Integrating depth…");const form=new FormData();
++  form.append("synthetic",String($("synthetic").checked));form.append("calibrated",String($("calibrated").checked));
++  for(const [key,element] of [["length","length"],["width","width"],["density","density"],["min_height","height"]])form.append(key,$(element).value);
++  if(!$("synthetic").checked){
++    if(!$("emptyDepth").files[0]||!$("loadedDepth").files[0])throw new Error("Upload both calibrated depth PNGs first.");
++    form.append("empty",$("emptyDepth").files[0]);form.append("loaded",$("loadedDepth").files[0]);
++  }
++  const data=await volume(form);if(expected!==generation)return;
++  $("heading").textContent="Depth-derived calculation";$("tag").textContent=data.label;
++  $("empty").hidden=true;$("results").hidden=false;
++  safeText($("results"),data.source==="synthetic_math_fixture"?"Synthetic depth fixture only. Geometry is computed, but this is not a truck measurement.":"User-supplied depth maps. Calibration and registration are asserted by the operator, not automatically verified.","p","mode-warn");
++  const grid=document.createElement("div");grid.className="result-grid";
++  for(const [name,source] of [["Loaded depth map",data.depth_map],["Positive height mask",data.height_mask]]){
++    const card=document.createElement("article");card.className="result-card";const row=document.createElement("div");row.className="row";safeText(row,name,"h2");card.append(row);const im=new Image();im.src=source;im.alt=name;const b=document.createElement("button");b.className="image";b.onclick=()=>openPreview(source,name);b.append(im);card.append(b);grid.append(card);
++  }
++  $("results").append(grid);
++  const metrics=document.createElement("div");metrics.className="metric-grid";
++  tile(metrics,data.source==="synthetic_math_fixture"?"Synthetic volume":"Observed volume",data.observed_volume_m3.toFixed(2)+" m³");
++  tile(metrics,"Density-derived mass",data.estimated_observed_mass_t.toFixed(2)+" t");tile(metrics,"Valid depth coverage",(100*data.coverage).toFixed(1)+"%");$("results").append(metrics);
++  safeText($("results"),data.complete_coverage?"Volume integrates measured or fixture height over the calibrated footprint; voids in the pile are included.":"Incomplete coverage. The result describes observed pixels only; unobserved regions are not extrapolated.","p","muted");
++}
++$("run").onclick=async()=>{
++  if(busy)return;busy=true; $("empty").classList.remove("err");
++  const expected=++generation;
++  $("run").disabled=true;$("results").replaceChildren();$("results").hidden=true;$("empty").hidden=false;$("empty").textContent="Processing…";$("tag").textContent="Running";
++  try{
++    if($("mode").value==="detect"){setStatus("Loading model / inferring…");await runDetection(expected);}
++    else await runVolume(expected);
++    if(expected===generation){setStatus("Complete");$("panel").scrollIntoView({behavior:"smooth",block:"nearest"});}
++  }catch(error){
++    if(expected!==generation)return;
++    $("empty").textContent=error.message;$("empty").classList.add("err");$("empty").hidden=false;setStatus("Error");$("tag").textContent="No fabricated result";
++  }finally{if(expected===generation){busy=false;$("run").disabled=false;}}
++};
++updateSample(0);refreshStatus();
+diff --git a/browser/src/engine.js b/browser/src/engine.js
+new file mode 100644
+index 0000000..99902c2
+--- /dev/null
++++ b/browser/src/engine.js
+@@ -0,0 +1,120 @@
++import {env, AutoProcessor, GroundingDinoForObjectDetection, RawImage} from '@huggingface/transformers';
++export const MODEL = 'CardAnvilModels/grounding-dino-tiny-ONNX';
++export const REVISION = '73f79abbf42dfda0fb65f99fd27279e08ef4f074';
++let instance;
++const round = (x,d=2) => Number(x.toFixed(d));
++const sigmoid = x=>1/(1+Math.exp(-x));
++export function parseClasses(text) {
++  const raw=text.split(',');
++  if(raw.length>24)throw Error('Use at most 24 categories.');
++  const classes=raw.map(v=>v.trim().toLowerCase().replace(/\.$/,'').replace(/\s+/g,' '));
++  if(classes.some(v=>!v||v.length>60||/[.!?]/.test(v)))throw Error('Use short, nonempty comma-separated category phrases.');
++  return [...new Set(classes)];
++}
++export function getROI(text,w,h){
++  const p=text.split(',').map(Number);
++  if(p.length!==4||p.some((n,i)=>!Number.isFinite(n)||n<0||n>100||!text.split(',')[i].trim()))throw Error('ROI needs four percentages between 0 and 100.');
++  const b=p.map((n,i)=>Math.round(n*(i%2?h:w)/100));
++  if(b[2]-b[0]<Math.max(16,Math.round(w*.05))||b[3]-b[1]<Math.max(16,Math.round(h*.05)))throw Error('Cargo ROI must have positive dimensions, at least 5% of the image.');
++  return b;
++}
++export function tiles([x,y,r,b]){
++  const w=Math.ceil((r-x)/1.75),h=Math.ceil((b-y)/1.75);
++  return [y,b-h].flatMap(t=>[x,r-w].map(l=>[l,t,l+w,t+h]));
++}
++export function iou(a,b){
++  const area=z=>(z[2]-z[0])*(z[3]-z[1]);
++  const inter=Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
++  return inter/Math.max(1e-8,area(a)+area(b)-inter);
++}
++export function merge(rows,baseline=false){
++  const keep=[];
++  for(const row of rows.sort((a,b)=>b.score-a.score)){
++    if(keep.some(k=>iou(k.box,row.box)>(baseline?(k.label===row.label?.70:1):(k.label===row.label?.45:.85))))continue;
++    keep.push(row);if(keep.length>=(baseline?100:150))break;
++  }return keep;
++}
++export function cleanRows(rows,roi){
++  const keep=[];
++  for(const row of rows){
++    const c=row.source_crop,b=row.box,w=c[2]-c[0],h=c[3]-c[1];
++    const area=(b[2]-b[0])*(b[3]-b[1])/(w*h);
++    const touching=b.filter((v,j)=>Math.abs(v-c[j])<.03*(j%2?h:w)).length;
++    if(touching>=3&&area>=(String(c)===String(roi)?.9:.6))continue;
++    if(keep.some(k=>iou(k.box,b)>.75))continue;
++    keep.push(row);
++  }return keep;
++}
++export function tokenGroups(ids, separator, classes){
++  const groups=[[]];
++  // BERT [CLS] and [SEP] are at the ends. Periods delimit the exact requested phrases.
++  for(let i=1;i<ids.length-1;i++){
++    if(ids[i]===separator)groups.push([]);else groups.at(-1).push(i);
++  }
++  if(groups.at(-1).length===0)groups.pop();
++  if(groups.length!==classes.length||groups.some(g=>!g.length)||ids.length>256)throw Error('Category prompt could not be aligned or is too long (256 tokens maximum).');
++  return groups;
++}
++export function scoreRows(output,groups,classes,crop,threshold,textThreshold){
++  const {logits,pred_boxes}=output;
++  if(logits.dims.length!==3||pred_boxes.dims[2]!==4)throw Error('Unexpected model output shape.');
++  const stride=logits.dims[2], n=logits.dims[1];
++  const [l,t,r,b]=crop,w=r-l,h=b-t;
++  const rows=[];
++  for(let i=0;i<n;i++){
++    let best=-1,score=-1,evidence=0;
++    for(let j=0;j<groups.length;j++){
++      const values=groups[j].map(k=>sigmoid(logits.data[i*stride+k]));
++      const mean=values.reduce((a,b)=>a+b,0)/values.length;
++      if(mean>score){score=mean;best=j;evidence=Math.max(...values);}
++    }
++    if(best<0||score<threshold||evidence<textThreshold)continue;
++    const [cx,cy,bw,bh]=Array.from(pred_boxes.data.slice(i*4,i*4+4),Number);
++    const clip=(x,max)=>Math.max(0,Math.min(max,x));
++    const box=[l+clip((cx-bw/2)*w,w),t+clip((cy-bh/2)*h,h),l+clip((cx+bw/2)*w,w),t+clip((cy+bh/2)*h,h)].map(x=>round(x));
++    if(box.some(x=>!Number.isFinite(x))||box[2]<=box[0]||box[3]<=box[1])continue;
++    rows.push({label:classes[best],score:round(score,4),box,source_crop:crop});
++  }return rows;
++}
++export async function load(device,progress=()=>{}){
++  if(instance?.device===device)return instance;
++  if(instance) {await instance.model.dispose(); instance=null;}
++  const options={revision:REVISION,progress_callback:p=>progress(p)};
++  const processor=await AutoProcessor.from_pretrained(MODEL,options);
++  const model=await GroundingDinoForObjectDetection.from_pretrained(MODEL,{...options,device,dtype:'fp16'});
++  return instance={device,model,processor};
++}
++export async function detect(raw,options,onProgress=()=>{}){
++  const classes=parseClasses(options.classes);
++  const threshold=Number(options.threshold),tt=Number(options.text_threshold);
++  if(![threshold,tt].every(x=>Number.isFinite(x)&&x>=.05&&x<=.95))throw Error('Thresholds must be between 0.05 and 0.95.');
++  const roi=getROI(options.roi,raw.width,raw.height);
++  const strategy=options.strategy;
++  if(!['cargo','tiled'].includes(strategy))throw Error('Unknown detection strategy.');
++  const device=options.device;
++  const start=performance.now();
++  const {model,processor}=await load(device,p=>onProgress({phase:'load',...p}));
++  const loaded=performance.now();
++  const prompt=classes.join('. ')+'.';
++  const tok=processor.tokenizer;
++  const delimiter=tok('.', {add_special_tokens:false}).input_ids;
++  const sep=Number(delimiter.data[0]);
++  let rows=[];
++  const regions=strategy==='tiled'?[roi,...tiles(roi)]:[roi];
++  for(let i=0;i<regions.length;i++){
++    onProgress({phase:'infer',crop:i+1,total:regions.length,device});
++    const [l,t,r,b]=regions[i];
++    const crop=await raw.crop([l,t,r-1,b-1]);
++    const inputs=await processor(crop,prompt);
++    const ids=Array.from(inputs.input_ids.data,Number);
++    const groups=tokenGroups(ids,sep,classes);
++    const output=await model(inputs);
++    rows.push(...scoreRows(output,groups,classes,regions[i],threshold,tt));
++  }
++  rows=merge(rows,strategy==='baseline');
++  const before=rows.length;
++  if(strategy==='tiled'&&options.clean)rows=cleanRows(rows,roi);
++  const counts={};for(const d of rows)counts[d.label]=(counts[d.label]||0)+1;
++  return {mode:'real_model',model:'Grounding DINO tiny ONNX',revision:REVISION,device, image_width:raw.width,image_height:raw.height,threshold,text_threshold:tt,classes,strategy,roi,crop_passes:regions.length,scoring:strategy==='baseline'?'grounded phrase':'mean grounded-token probability',crop_artifacts_suppressed:before-rows.length,detections:rows,counts,inference_seconds:round((performance.now()-loaded)/1000,3),load_seconds:round((loaded-start)/1000,3)};
++}
++export {RawImage,env};
+diff --git a/browser/src/volume.js b/browser/src/volume.js
+new file mode 100644
+index 0000000..684c3f4
+--- /dev/null
++++ b/browser/src/volume.js
+@@ -0,0 +1,49 @@
++import {decode} from 'fast-png';
++export async function readDepth(blob){
++ const bytes=new Uint8Array(await blob.arrayBuffer());
++ if(bytes.length<29||bytes[24]!==16||bytes[25]!==0)throw Error('Depth maps must be 16-bit grayscale PNG files in millimetres.');
++ const view=new DataView(bytes.buffer);
++ const w=view.getUint32(16),h=view.getUint32(20);
++ if(!w||!h||w*h>4e6)throw Error('Depth maps must be at most 4 million pixels.');
++ const image=decode(bytes);
++ if(image.depth!==16||image.channels!==1||image.data.length!==w*h)throw Error('Invalid 16-bit grayscale PNG.');
++ return {width:w,height:h,data:image.data};
++}
++export function synthetic(){
++ const width=160,height=96,data=new Float32Array(width*height);
++ const e=new Float32Array(data.length).fill(3000);
++ for(let y=0;y<height;y++)for(let x=0;x<width;x++){
++   const occupied=((x-80)/74)**2+((y-48)/43)**2<=1;
++   const z=400+450*Math.sin(x/21)**2+250*Math.cos(y/17)**2;
++   data[y*width+x]=3000-(occupied?z:0);
++ }
++ return [{width,height,data:e},{width,height,data}];
++}
++export function integrate(empty,loaded,length,width,density,minHeight){
++ if(empty.width!==loaded.width||empty.height!==loaded.height||!empty.data.length)throw Error('Both depth maps must have the same nonempty dimensions.');
++ if(![length,width,density].every(x=>Number.isFinite(x)&&x>0)||length>30||width>5||density>20000)throw Error('Enter valid positive dimensions and density.');
++ if(!Number.isFinite(minHeight)||minHeight<0||minHeight>1000)throw Error('Minimum height must be 0–1000 mm.');
++ const n=empty.data.length,area=length*width/n;
++ let valid=0,positive=0,sum=0;
++ const mask=new Uint8ClampedArray(n*4),depth=new Uint8ClampedArray(n*4);
++ let lo=Infinity,hi=-Infinity;
++ for(const z of loaded.data)if(z>0){lo=Math.min(lo,z);hi=Math.max(hi,z);}
++ for(let i=0;i<n;i++){
++   const a=empty.data[i],b=loaded.data[i],ok=Number.isFinite(a)&&Number.isFinite(b)&&a>0&&b>0;
++   const z=ok?a-b:0,occupied=z>0&&z>=minHeight;
++   if(ok)valid++;if(occupied){positive++;sum+=z/1000;}
++   mask.set(!ok?[195,90,30,255]:occupied?[53,222,172,255]:[30,55,65,255],i*4);
++   const d=1-Math.max(0,Math.min(1,(b-lo)/Math.max(hi-lo,1)));
++   depth.set(b>0?[35+210*d,40+170*d,100+75*(1-d),255]:[0,0,0,255],i*4);
++ }
++ if(!valid)throw Error('No valid aligned depth pixels.');
++ return {observed_volume_m3:sum*area,estimated_observed_mass_t:sum*area*density/1000,coverage:valid/n,complete_coverage:valid===n,occupied_area_m2:positive*area,mask,depth,width:empty.width,height:empty.height};
++}
++function png(data,w,h){const canvas=document.createElement('canvas');canvas.width=w;canvas.height=h;canvas.getContext('2d').putImageData(new ImageData(data,w,h),0,0);return canvas.toDataURL('image/png');}
++export async function volume(form){
++ const fixture=form.get('synthetic')==='true';
++ if(!fixture&&form.get('calibrated')!=='true')throw Error('Confirm the depth maps are aligned and calibrated.');
++ const [e,l]=fixture?synthetic():await Promise.all([readDepth(form.get('empty')),readDepth(form.get('loaded'))]);
++ const v=integrate(e,l,Number(form.get('length')),Number(form.get('width')),Number(form.get('density')),Number(form.get('min_height')));
++ return {...v,depth_map:png(v.depth,v.width,v.height),height_mask:png(v.mask,v.width,v.height),source:fixture?'synthetic_math_fixture':'user_supplied_depth',label:fixture?'Synthetic fixture':'Calibrated depth'};
++}
+diff --git a/browser/src/worker.js b/browser/src/worker.js
+new file mode 100644
+index 0000000..b9b558e
+--- /dev/null
++++ b/browser/src/worker.js
+@@ -0,0 +1,15 @@
++import {detect, RawImage, env} from './engine.js';
++env.allowLocalModels=false;
++env.backends.onnx.wasm.numThreads=1;
++env.backends.onnx.wasm.proxy=false;
++let running=false;
++self.onmessage=async({data})=>{
++ if(running){self.postMessage({kind:'error',id:data.id,error:'Analysis already running.'});return;}
++ running=true;
++ try{
++  const raw=new RawImage(new Uint8ClampedArray(data.pixels),data.width,data.height,4).rgb();
++  const result=await detect(raw,data.options,p=>self.postMessage({kind:'progress',id:data.id,progress:p}));
++  self.postMessage({kind:'result',id:data.id,result});
++ }catch(e){self.postMessage({kind:'error',id:data.id,error:String(e?.message||e)});}
++ finally{running=false;}
++};
+diff --git a/browser/tests/geometry.test.js b/browser/tests/geometry.test.js
+new file mode 100644
+index 0000000..feda2e0
+--- /dev/null
++++ b/browser/tests/geometry.test.js
+@@ -0,0 +1,20 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {parseClasses,getROI,tiles,tokenGroups,scoreRows,merge} from '../src/engine.js';
++import {synthetic,integrate} from '../src/volume.js';
++test('geometry and classes',()=>{
++ assert.deepEqual(parseClasses('Pipe, metal frame,Pipe'),['pipe','metal frame']);
++ assert.deepEqual(getROI('10,20,90,80',100,100),[10,20,90,80]);
++ assert.equal(tiles([0,0,100,100]).length,4);
++ assert.deepEqual(tokenGroups([101,10,119,20,21,119,102],119,['pipe','metal frame']),[[1],[3,4]]);
++});
++test('logit score and projection',()=>{
++ const output={logits:{dims:[1,1,6],data:[0,-3,-3,4,4,0]},pred_boxes:{dims:[1,1,4],data:[.5,.5,.5,.5]}};
++ const r=scoreRows(output,[[1],[3,4]],['pipe','metal frame'],[100,200,300,400],.22,.15);
++ assert.equal(r[0].label,'metal frame');assert.deepEqual(r[0].box,[150,250,250,350]);assert.equal(merge([r[0],r[0]]).length,1);
++});
++test('depth integration',()=>{
++ const r=integrate({width:2,height:1,data:[3000,3000]},{width:2,height:1,data:[2000,0]},2,1,500,25);
++ assert.equal(r.observed_volume_m3,1);assert.equal(r.estimated_observed_mass_t,.5);assert.equal(r.coverage,.5);
++ const [e,l]=synthetic();const s=integrate(e,l,6,2.4,450,25);assert.ok(s.observed_volume_m3>0&&s.complete_coverage);
++});
+diff --git a/browser/vite.config.js b/browser/vite.config.js
+new file mode 100644
+index 0000000..4b2b371
+--- /dev/null
++++ b/browser/vite.config.js
+@@ -0,0 +1,2 @@
++import {defineConfig} from 'vite';
++export default defineConfig({base:'./',worker:{format:'es'},build:{target:'esnext'}});
+-- 
+2.56.1
+
