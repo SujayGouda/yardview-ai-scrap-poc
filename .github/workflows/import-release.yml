@@ -1,0 +1,51 @@
+name: One-time verified release import
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/import-release.yml']
+permissions: {}
+jobs:
+  import:
+    if: github.repository == 'SujayGouda/yardview-ai-scrap-poc'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify and extract reviewed source tree
+        run: |
+          echo '202d1186ba78dcf785a39212717bf31a11fc2cbf51b312a15288aa6d720c2d64  YardView_AI_GitHub_Deployment.zip' | sha256sum -c -
+          python - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          with ZipFile('YardView_AI_GitHub_Deployment.zip') as z:
+              for entry in z.infolist():
+                  p = PurePosixPath(entry.filename)
+                  if entry.is_dir() or len(p.parts) < 2 or p.parts[0] != 'yardview-ai-poc':
+                      continue
+                  rel = p.parts[1:]
+                  if '..' in rel or rel[0] in ('.git', '.github'):
+                      continue
+                  target = Path(*rel)
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  target.write_bytes(z.read(entry))
+          assert Path('app.py').is_file() and Path('Dockerfile').is_file()
+          PY
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test the extracted source
+        run: |
+          python -m pip install -r requirements-test.txt
+          python tests/test_api.py
+          python tests/test_detail.py
+          python tests/test_hosted.py
+      - name: Commit reviewed files to this repository only
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add --all
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Import deployment-ready YardView source tree'
+          git push origin HEAD:main
