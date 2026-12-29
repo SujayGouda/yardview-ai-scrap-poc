@@ -1,0 +1,52 @@
+name: Deploy YardView browser demo
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'YardView_GitHub_Pages.patch'
+      - '.github/workflows/deploy-browser.yml'
+      - 'static/assets/**'
+      - 'static/styles.css'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Apply verified browser source to build workspace only
+        run: |
+          echo '12c9e190aa0b053e8c4bb2320e11a80b0065236c39a9da0b26044c9f3b214aee  YardView_GitHub_Pages.patch' | sha256sum -c -
+          git apply --check YardView_GitHub_Pages.patch
+          git apply YardView_GitHub_Pages.patch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+        working-directory: browser
+      - run: npm test
+        working-directory: browser
+      - run: npm run build
+        working-directory: browser
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: browser/dist
+  deploy:
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
